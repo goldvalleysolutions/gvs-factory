@@ -1,163 +1,203 @@
 # The software factory process
 
-This document defines how a change moves from an idea to the `main` branch. It is tool-neutral. The examples assume Git, a hosted Git service with pull requests (for example GitHub) and a CI service, but any equivalent works.
+This document defines **Software Factory v2** (December 11, 2026): how a change moves from an idea to the `main` branch using seven custom skills. It replaces the earlier step-by-step process. The third-party Superpowers plugin is retired. It is tool-neutral. The examples assume Git and a hosted Git service with pull requests (for example GitHub), but any equivalent works.
 
 ## 1. Principles
 
-1. **One file per step.** Every step writes one markdown file. Its first line is a machine-readable verdict, so the state of a job can be read at a glance and checked automatically.
-2. **Testable acceptance criteria.** Every criterion is one observable behaviour plus a "Verify" line that says exactly how to check it, using only the repo.
-3. **Evidence or it did not happen.** Only reviewer evidence and the Local verification block count. The builder's own report is a list of claims to check, not proof.
-4. **Independent review.** The review is done by runs that did not write the code. The Reviewer executes the test matrix once and records evidence; each lens then judges the sanitized bundle (section 5a) in isolation, never seeing another lens's output.
-5. **Capped rework.** At most three review rounds, then the human decides.
+1. **Brief before build.** Every change starts with a concise brief whose acceptance criteria each have a "How to verify" line.
+2. **Approved patterns only.** Each repo keeps living standards in `docs/*-standards.md`. Planning, building, and review check against them. A new shape or a change to a standard needs the human's approval first.
+3. **Evidence or it did not happen.** Only reviewer evidence, the Local verification block, and eval results count. The builder's own report is a list of claims to check, not proof.
+4. **Independent review, visible on the pull request.** The review is done by an agent that did not write the code, and its verdict is posted as a comment on the GitHub pull request.
+5. **Capped loops.** At most three review rounds, then the human decides. Evals get one full run plus at most two fix rounds.
 6. **A human owns `main`.** Agents may merge to `test`. Only the human merges to `main`.
+7. **Limited work in progress.** No new Full-lane work starts while two or more items are waiting on the human's hands-on test.
 
 ## 2. Roles
 
 | Role | Kind | Responsibilities |
 |---|---|---|
-| Human | Person | Sets direction, approves briefs and specs, creates repos, holds secrets and permissions, tests `test` hands on, decides every flagged item, resolves escalated disputes, and is the only one who merges to `main`. |
-| PM agent | AI agent | Triages and ranks requests, writes the brief and the spec with acceptance criteria, spot-checks evidence, and writes the ready-to-merge note. |
-| Chief architect | AI agent | Produces the architect handoff: pins standards, selects reference patterns, preserves the requirements verbatim, and writes the test matrix before the build. |
-| Developer agent | AI agent | Builds the change (directly or by launching a coding agent), opens the pull request with a build report (claims only, not evidence), and handles rework. |
-| Reviewer | AI agent run, independent of the builder | Executes the test matrix on the exact head and records evidence, runs the four lenses in isolation with the sanitized bundle, combines one verdict per lens, and owns the learning loop after each merge to test. |
-| Arbiter | AI agent, on disputed findings only | Makes one evidence-backed challenge to the originating lens, which answers once; has no override authority; escalates unresolved material disputes to the human. |
-| CI | Automation | Builds and publishes images, deploys and releases. It does not run tests on pull requests; validation is local (`standards/ci-minutes.md`). |
+| Human | Person | Sets direction, approves Full-lane briefs, approves new shapes and standards changes, holds secrets and permissions, tests `test` hands on, decides every flagged item and every escalated loop, and is the only one who merges to `main`. |
+| PM agent | AI agent | Writes briefs with `gvs-brief` and Full-lane plans with `gvs-plan`, arranges the independent review, and runs `gvs-ship` (merge to `test`, human-test checklist, WIP cap, run log). |
+| Developer agent | AI agent | Builds with `gvs-build` (directly or by launching a coding agent), opens the pull request into `test`, runs local verification, handles kept review findings, and runs `gvs-eval` for plugin and agent-behavior changes. |
+| Reviewer | AI agent, independent of the builder | Runs `gvs-review` on the exact head commit and posts the verdict as a GitHub PR comment. |
+| CI | Automation | Builds and publishes images, deploys and releases. Validation is local (`standards/ci-minutes.md`). |
 
-## 3. How a job flows
+## 3. The seven skills
+
+| Skill | Used when | What it produces |
+|---|---|---|
+| `gvs-init` | Starting a new repository or onboarding an existing one | After one interview round of up to 5 to 7 questions, `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`, committed to `test` only after the human approves the baseline |
+| `gvs-brief` | Starting a new feature, page, plugin, or fix | A one-page brief with testable acceptance criteria and a lane (Fast or Full) |
+| `gvs-plan` | Full-lane work, after the brief is approved | Thin end-to-end slices and a test/eval plan, checked against the repo's Architecture Standards & Patterns document |
+| `gvs-build` | Implementing a planned slice or a Fast-lane fix | A feature branch off `test` and a pull request into `test` |
+| `gvs-review` | A pull request is ready for review, or a new head is pushed | One GitHub PR comment per round with the two-pass verdict |
+| `gvs-eval` | Plugin or agent-behavior changes | Bounded eval results with failures tagged by root cause |
+| `gvs-ship` | A pull request passes review (and evals, for plugins) | A squash-merge into `test`, a human-test checklist, and one run-log line |
+
+## 4. Lanes
+
+`gvs-brief` assigns the lane:
+
+- **Fast lane:** copy edits, content updates, and small isolated fixes with no new architecture or UX pattern changes. The flow is brief, build, review, ship.
+- **Full lane:** new features, new pages, plugins, multi-file refactors, or any change touching architecture, UX patterns, or security. The flow adds planning after the brief, and bounded evals for plugin or agent behavior.
+
+**Clarifying questions.** `gvs-brief` resolves what it can from existing docs, repos, and context. If real ambiguity remains, it asks at most one round of up to five focused questions.
+
+**Approval.** A Full-lane brief needs the human's explicit approval before `gvs-plan`. A Fast-lane brief goes straight to `gvs-build`.
+
+**Work-in-progress cap.** Do not start new Full-lane work while two or more items are already waiting on the human's hands-on test.
+
+## 5. How a job flows
 
 ```mermaid
 flowchart TD
-  A[Request] --> B[PM agent triages and ranks]
-  B --> C[One-page brief]
-  C --> D{Human approves brief?}
+  A[Request] --> B[gvs-brief: brief and lane]
+  B --> C{Lane?}
+  C -- Fast --> F[gvs-build: branch off test, PR into test]
+  C -- Full --> D{Human approves brief?}
   D -- no --> P[Parked or reworked]
-  D -- yes --> E[Spec: acceptance criteria with Verify lines]
-  E --> F[Chief architect handoff]
-  F --> G[Developer agent builds on a branch]
-  G --> H[Pull request into test, with build report]
-  H --> I[Local verification block on exact head]
-  I --> J[Independent test matrix execution]
-  J --> K[Four-lens review as double-checks]
-  K -- any CHANGES, rounds left --> G
-  K -- CHANGES after round 3 --> N[Needs human]
-  K -- all PASS and verification on head --> L[Agent merges to test]
-  L --> M[Ready-to-merge note]
-  M --> O[Human tests test hands on]
-  O -- punch list --> G
-  O -- OK --> Q[Human merges test to main]
+  D -- yes --> E[gvs-plan: slices against docs/*-standards.md]
+  E --> F
+  F --> G[Local verification on exact head]
+  G --> H[gvs-review: four lenses, then Arbiter, PR comment]
+  H -- kept findings, rounds left --> F
+  H -- unresolved after round 3 --> N[Human decides]
+  H -- PASS --> I{Plugin or agent behavior?}
+  I -- yes --> J[gvs-eval: 1 full run, max 2 fix rounds]
+  J -- failures after fix round 2 --> N
+  J -- PASS --> K[gvs-ship: squash-merge to test]
+  I -- no --> K
+  K --> L[Human-test checklist]
+  L --> M[Human tests test hands on]
+  M -- punch list --> F
+  M -- OK --> O[Human merges test to main]
+  K --> R[Run log line in factory-run-log.jsonl]
 ```
 
-1. **Request.** An idea or request comes in.
-2. **Triage.** The PM agent ranks it against the current goals. Off-goal items are parked, not deleted, with a note on what would bring them back.
-3. **Brief.** One page: the problem, who it is for, what done looks like. Nothing is ready to build until the human approves the brief.
-4. **Spec.** The PM agent writes the spec from `templates/spec.md`. Every acceptance criterion has a Verify line and states the expected failure for invalid input. Lessons from `templates/lessons-log.md` are pulled in as known pitfalls (see section 3a for what qualifies). The spec must pass the Definition of Ready before handoff.
-5. **Chief architect handoff.** The Chief architect produces the handoff document (`templates/architect-handoff.md`) before the build starts. This pins the applicable standards and profiles, selects reference patterns, preserves the requirements verbatim from the spec, and produces the acceptance-to-test matrix (`templates/test-matrix.md`). Each criterion gets positive, negative, and environment cases, each with an exact command and expected observable behaviour. This is preparation, not a review.
-6. **Build.** The Developer agent builds on a branch against the test matrix, makes the simplest change that fully meets the spec, runs the repo's checks, and opens a pull request into `test`. The pull request description starts with a build report from `templates/build-report.md`. The builder's report is claims only, not evidence.
-7. **Local verification.** The Developer agent runs `scripts/verify-local.sh` (lint, types, unit, functional tests, Playwright e2e when applicable, security scans) on the exact head commit and adds the Local verification block to the pull request. Playwright e2e runs for any application runtime, `tests/e2e/` suite, or configured `VERIFY_E2E_CMD`. It is recorded N/A only for a genuine docs-only repo with no configured e2e command (see Playwright e2e below). Never invent desktop/mobile counts. No stacked pull requests: each one targets `test` and gets a fresh block.
-8. **Independent test matrix execution.** Before the four-lens review, the Reviewer executes the test matrix independently on the exact head commit. The Reviewer records the head SHA, environment, and raw outputs in the matrix (`templates/test-matrix.md`, Execution record section). This is the evidence; the builder's report is not. A failed or blocked matrix case is CHANGES.
-9. **Four-lens review (double-checks).** The four lenses (Security, Code, Tests and evals, UX/Consistency) run as independent double-checks from `templates/review.md`. Each lens sees only the sanitized bundle (section 5a). Lenses never see the builder's narrative, prior verdicts, or another lens's output. The Tests and evals lens re-executes the negative and environment cases and lists its commands; "Commands run: None" means CHANGES.
-10. **Rework.** Any CHANGES verdict sends the pull request back to the builder with the review file. See section 6.
-11. **Merge to `test`.** When all four lenses PASS, the Local verification block is all PASS, and the test matrix was executed on the same head commit, an agent merges the pull request into `test`. No human is needed for this step, unless an always-flagged item applies (section 7).
-12. **Ready-to-merge note.** The PM agent writes a short note from `templates/ready-to-merge.md`: what it is, how to try it, the checks, and anything to look at.
-13. **Human check.** The human pulls `test`, tries it, and either sends a punch list back to step 6 or approves.
-14. **Merge to `main`.** Only the human merges `test` into `main`. Releases and publishing each need the human's OK.
+1. **Init (once per repo).** `gvs-init` starts a new repository or onboards an existing one, beginning from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`; the human approves the baseline before it is committed to `test` (section 6).
+2. **Brief.** `gvs-brief` writes the goal, target user, in-scope items, explicit non-goals, numbered acceptance criteria each with a "How to verify" line, security and privacy constraints, and the lane.
+3. **Plan (Full lane).** `gvs-plan` reads the repo's standards, splits the work into thin end-to-end slices that can be built, reviewed, and verified independently, and maps each criterion to positive, negative, and environment checks. For plugins or agent workflows it defines the bounded evaluation set and pass criteria. At most one plan revision round, then open trade-offs go to the human.
+4. **Build.** `gvs-build` branches from `test`, follows the approved patterns, writes a failing test first for business logic, parsing, or state handling, finds the root cause before fixing, and opens a pull request into `test`. If two consecutive attempts fail on the same error, it stops and reports. It never targets `main` unless the human explicitly approved an emergency hotfix.
+5. **Local verification.** The builder runs `scripts/verify-local.sh` on the exact head commit and adds the Local verification block to the pull request. gitleaks and Semgrep must run and pass; they cannot be skipped, and a missing scanner is a failure.
+6. **Review.** `gvs-review` runs the two-pass review and posts the verdict as a GitHub PR comment (section 7). Only findings the Arbiter kept go back to the builder, who verifies each finding against the code and spec before editing.
+7. **Evals (plugins and agent behavior).** `gvs-eval` runs the bounded evaluation (section 8).
+8. **Ship to `test`.** `gvs-ship` confirms a `PASS` verdict on the latest head commit (and passing evals for plugins), squash-merges into `test`, writes one combined human-test checklist of 20 minutes or less, checks the WIP cap, and appends one run-log line (section 9).
+9. **Human check and `main`.** The human tries the change on `test` and is the only one who merges `test` into `main`. If an approved hotfix ever lands directly on `main`, `main` is synced back into `test` immediately.
 
-## 3a. Learning loop
+### Pull request description
 
-**Owner:** Reviewer, after each merge to test.
+Every pull request from `gvs-build` includes:
 
-**Trigger:** After a pull request merges to `test`, the Reviewer analyzes the outputs for recurring patterns:
+1. **Summary:** what changed and which brief or slice it satisfies.
+2. **Verification evidence:** commands run, test results, and before/after visuals or screenshots for UI work.
+3. **Merge risk:** Low, Medium, or High, plus any rollback notes.
 
-- **Developer mistakes** that could be caught earlier.
-- **Reviewer misses** where the four lenses should have caught a defect.
-- **Unsupported findings** that were raised but later shown incorrect.
+## 6. Living standards: `docs/*-standards.md`
 
-Each lesson is recorded in `templates/lessons-log.md` with source, evidence, disposition, and approval.
+Each repo keeps its own living standards documents, named `docs/<topic>-standards.md`, for example `docs/architecture-standards.md`, `docs/ui-standards.md`, or `docs/ux-standards.md`.
 
-**Validated lesson:** A lesson with disposition "accepted" or "applied" whose type is "clarification", or whose type is "new-policy" and has a human approval link.
+- **Bootstrapped with `gvs-init`**, which starts from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions with the human, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`. The baseline is committed to `test` only after the human approves it.
+- **Approved by the human** before they become the baseline.
+- **Enforced by `gvs-plan`**, which reads them before designing and names the approved shape each slice follows; **by `gvs-build`**, which follows them and sends any new pattern back through `gvs-plan`; and **by `gvs-review`**, which checks the pull request against them.
+- **Changed only with approval.** A new shape or a change to a standard needs the human's approval or clarification first. Once approved, the change is written into the document with the date and recorded in its change log, and logged as `standards_changes_approved` in the run log.
 
-**Clarifications apply without approval.** Lessons that clarify or test existing approved requirements (type: clarification) can be logged and applied to existing matrix rows, known pitfalls, and tests without the human approving each one. A clarification may only add or tighten, never remove or relax. Do not add factory files, roles, or gates to hold a lesson.
+The shared standards in [`standards/`](../standards) still apply where they cover the work: bot architecture, bot READMEs, brand and style, CI minutes, and the definition of done.
 
-**New policy requires the human's approval.** Lessons that propose new policy or standards changes (type: new-policy) need the human's explicit approval and are never adopted automatically. An agent's say-so is never approval. If the type is unclear, it defaults to new-policy.
+## 7. Review: two-pass `gvs-review`
 
-## 4. Gates
+- **Independence:** run by an agent that did not write the code on the pull request.
+- **Exact commit:** every round records the exact head commit SHA being reviewed.
+- **Round cap:** at most **3 review rounds** per pull request. If still unresolved after round 3, the human decides.
 
-| Gate | Passes when | Owner |
+### Pass 1: four specialist lenses
+
+The reviewer inspects the diff, changed files, acceptance criteria, and the repo's Architecture Standards & Patterns document across four lenses:
+
+1. **Requirements & Spec:** does the change satisfy every acceptance criterion in the brief or plan, with no missing edge cases?
+2. **Architecture & Standards/Patterns:** does it follow the repo's living standards, approved shapes, and code conventions?
+3. **UX & Visuals:** does it conform to accepted UX patterns, responsiveness (desktop and mobile), accessibility, and formatting rules?
+4. **Security & Privacy:** auth, permissions, injection and XSS, secret handling, data boundaries, and unintended side effects.
+
+### Pass 2: Arbiter triage
+
+The Arbiter reviews every Pass 1 finding to separate genuine defects from nitpicks before anything goes back to the builder:
+
+- **Keep:** real bugs, missing requirements, regressions, architecture or UX pattern drift, security risks, or missing verification evidence.
+- **Dismiss (nitpick):** purely stylistic preferences not backed by the repo's standards, or speculative concerns with no realistic impact.
+- **Strict bar:** architecture and UX pattern violations and security issues must be evaluated very carefully before being dismissed. Dismissing any of them requires an explicit written justification in the PR comment.
+
+### The GitHub PR comment
+
+One structured comment per round containing:
+
+- **Reviewed SHA** and **Round #**
+- **Lens Verdict Table:** `PASS` or `CHANGES` for each of the 4 lenses
+- **Kept Findings (Action Required):** file and line, lens, why it matters, and what fixes it
+- **Dismissed Findings (Arbiter Notes):** Pass 1 items filtered out as nitpicks, each with a written rationale
+
+## 8. Evals: bounded `gvs-eval`
+
+For plugin or agent-behavior changes:
+
+- **Hard budget:** **1 full baseline eval run** plus at most **2 fix rounds**. If failing cases remain after round 2, stop and escalate to the human with the failure breakdown.
+- **Tag before rerunning:** before changing anything or starting a rerun, classify every failure:
+  - `product`: a real defect in the plugin, prompt, tool, or code.
+  - `test`: a flaky, overly strict, or mis-specified eval assertion.
+  - `fixture`: broken test data, environment, or mock setup.
+- **One PR per fix round:** bundle all fixes for a round into a single pull request targeting `test`.
+- **Record counts:** capture pass/fail counts and tag totals (`product` / `test` / `fixture`) for the PR description and the run log.
+
+## 9. Ship and the factory run log
+
+`gvs-ship` squash-merges a reviewed pull request into `test`, prepares the human-test checklist, and enforces the WIP cap. Whenever a feature or pull request merges to `test` or `main`, it appends one JSON line to the factory run log, `factory-run-log.jsonl`, written from the merged pull request. Every path referenced in the line is checked to exist.
+
+### Run log schema (v2)
+
+One JSON object per line. Lines written before v2 keep their original fields.
+
+**Core fields**
+
+| Field | Type | Description |
 |---|---|---|
-| Brief approval | The human approves the brief | Human |
-| Definition of Ready | Every criterion has a Verify line and a negative case, scope and assumptions are written, expected flags are ticked, known pitfalls are pulled in | PM agent |
-| Architect handoff | Standards pinned, reference patterns selected, test matrix complete with positive/negative/environment cases | Chief architect |
-| Build report | First line is `STATUS: READY`; this is claims only, not evidence | Developer agent |
-| Local verification | Block in the pull request, no FAIL, on the exact head commit | Developer agent |
-| Matrix execution | Test matrix executed independently on the exact head, with raw outputs recorded | Reviewer |
-| Four-lens review | All four lenses `VERDICT: PASS` | Reviewer |
-| Merge to `test` | Review PASS, Local verification PASS, and test matrix executed on the same commit, no unresolved flags | Developer agent |
-| Merge to `main` | The human has tested `test` and approves | Human |
+| `date` | string (`YYYY-MM-DD`) | Merge date (America/New_York) |
+| `repo` | string | `owner/repo` |
+| `pr` | int | Feature pull request number |
+| `release_pr` | int or null | Release pull request number when `test` merges to `main` |
+| `target_branch` | string | `"test"` or `"main"` |
+| `merge_sha` | string | Short 7-character merge commit SHA |
+| `title` | string | Short feature or pull request title |
+| `flow` | string[] | Ordered process steps followed, for example `["brief","plan","build","review","eval","test","main"]` |
+| `artifacts` | string[] | Paths to the briefs, plans, review and eval reports, and checklists for the run (each must exist) |
+| `elapsed_hours` | number | Wall-clock hours from brief to merge (rounded to 0.1 h) |
+| `friction` | string | One short note on anything that slowed the work down or could be tuned |
 
-### Playwright e2e
+**v2 fields**
 
-Standing rule: `standards/definition-of-done.md`. For this docs-process repo, `scripts/verify-local.sh` records `N/A (VERIFY_E2E_NA_REASON)` when there is no application runtime, no compose, no `tests/e2e/`, and no `VERIFY_E2E_CMD`. That is not a PASS of an e2e suite. Security scans (gitleaks, semgrep) must still be installed, execute, and pass; they cannot be skipped. `--allow-missing` is not acceptance.
+| Field | Type | Description |
+|---|---|---|
+| `lane` | string | `"fast"` or `"full"`, as assigned by `gvs-brief` |
+| `skills_used` | string[] | v2 skills actually used, for example `["gvs-brief","gvs-plan","gvs-build","gvs-review","gvs-ship"]` |
+| `review_rounds` | int | Number of `gvs-review` rounds (at most 3) |
+| `review_comment_urls` | string[] | GitHub PR comment URLs of the `gvs-review` verdicts, one per round |
+| `findings_kept` | int | Findings the Arbiter kept, summed across rounds |
+| `findings_dismissed` | int | Findings the Arbiter dismissed as nitpicks, summed across rounds |
+| `eval_runs` | int or null | Full eval runs (plugins only; `null` when not applicable) |
+| `fix_rounds` | int or null | Eval fix rounds after the baseline run (at most 2; `null` when not applicable) |
+| `bug_tags` | object or null | Eval failure counts by root cause: `{"product": n, "test": n, "fixture": n}`; `null` when no eval ran |
+| `standards_changes_approved` | string[] | New shapes or standards changes the human approved during the run, each naming the standards entry added or changed; `[]` if none |
+| `direct_to_main` | bool | `true` only for a human-approved hotfix merged straight to `main` |
+| `hours_waiting_on_mike` | number or null | Hours the item waited on the human's hands-on test |
+| `lessons` | string[] | One concise lesson per rework round |
 
-## 5. The four review lenses
+### Example v2 line (fictional)
 
-Each lens gets exactly one line, `VERDICT: PASS` or `VERDICT: CHANGES`, followed by findings (`path:line`, problem, impact, fix) and non-blocking notes.
+```json
+{"date":"2026-12-15","repo":"goldvalleysolutions/example","pr":42,"release_pr":null,"target_branch":"test","merge_sha":"abc1234","title":"Example change","lane":"full","flow":["brief","plan","build","review","eval","test"],"skills_used":["gvs-brief","gvs-plan","gvs-build","gvs-review","gvs-eval","gvs-ship"],"artifacts":[],"review_rounds":2,"review_comment_urls":[],"findings_kept":3,"findings_dismissed":2,"eval_runs":2,"fix_rounds":1,"bug_tags":{"product":1,"test":1,"fixture":0},"standards_changes_approved":[],"direct_to_main":false,"hours_waiting_on_mike":4.5,"elapsed_hours":6.2,"lessons":["Weekday cases need a fixed eval date in fixtures."],"friction":"One grader was too strict."}
+```
 
-1. **Security.** Auth on new endpoints, input validation, injection and XSS, secrets in commits, data exposure in logs and pages, outbound calls, new dependencies, exposed ports.
-2. **Code.** Backend architecture and code consistency; does what the spec asks and nothing more; handles errors and edge cases; reuses existing patterns; follows the repo's conventions; updates docs.
-3. **Tests and evals.** Independently validates requirements; re-executes the negative and environment cases from the matrix; checks trustworthiness; every criterion has a test or a reproducible check; tests fail without the change; tests run in the local verification; no secrets, no network, and no paid calls in tests.
-4. **UX/Consistency.** Frontend patterns, flow, style, brand, accessibility and usability; the flow works with no dead ends; loading, empty and error states are useful; copy is short and plain; keyboard and small-screen use work. A change with nothing user-facing gets PASS with a note.
+## 10. Always flagged for the human
 
-### 5a. The sanitized bundle
-
-Each lens receives exactly one sanitized bundle, indexed by the exact head SHA for that review round. Preserve original raw outputs; do not delete historical evidence when a later round starts. The bundle contains:
-
-- The PR diff.
-- The verbatim acceptance criteria text from the spec.
-- The executed matrix results: commands, expected outputs, actual outputs, and the head SHA (linked from `templates/test-matrix.md`, Execution record).
-- The lens's own instructions from `templates/review.md`.
-
-The sanitized bundle never contains:
-
-- Builder narrative or the build report claims.
-- Prior verdicts or another lens's output.
-- The architect handoff document.
-- Secrets, tokens, keys, or `.env` values (these are redacted as `[REDACTED]`).
-
-### 5b. Lens isolation
-
-- First, outside the lens runs, the Reviewer executes the test matrix on the exact head and records raw outputs and environment. Causal checks must show the intended cause, not only a non-zero exit.
-- The Reviewer then runs each of the four lenses as its own fresh, minimal-context session with only the sanitized bundle. Use included default models; do not spend on paid fallbacks.
-- A lens never sees another lens's output.
-- The Reviewer combines the verdict only after all four lenses have returned. Models are optional; the four fresh sessions are required.
-
-### 5c. Review rules
-
-- Run it, do not just read it. The Reviewer's evidence run reproduces at least one criterion. The Tests and evals lens re-executes the negative and environment cases and lists its commands; the other lenses judge the evidence and the diff.
-- CHANGES only for real problems: a bug, a spec gap, a failing check, a security issue, or a clear convention break. A failing check is always CHANGES.
-- Style preferences and pre-existing issues go under Notes, never Findings.
-- From round 2, earlier findings reach lenses only as neutral re-check rows in the matrix, with no verdict, no originating lens name, and no reviewer wording. The lens judges them fresh.
-
-## 6. Rework rules
-
-- A round is complete only when all four lens verdicts exist. Never resume the builder mid-round.
-- Any CHANGES verdict starts a rework round. The builder answers every finding in the build report log: what was changed, or why not.
-- Maximum **3 rounds** in total (round 1 plus 2 rework rounds). Agents must not relaunch reviews past round 3.
-- If any lens still says CHANGES after round 3, stop. The PM agent writes the ready-to-merge note marked **NOT READY** with the open findings, and the human decides. Do not start round 4.
-- If the builder is blocked (spec contradiction, a decision only the human can make, an environment failure), the build report starts with `STATUS: BLOCKED` and says exactly what is needed.
-
-### 6a. Advisory arbiter (disputed findings only)
-
-The Arbiter handles DISPUTED findings only. It does not participate in routine reviews.
-
-- The Arbiter makes one evidence-backed challenge to the originating lens, which answers once.
-- The Arbiter has NO override authority: only the originating lens can change its verdict.
-- Genuine false PASS, security findings, and broken required checks cannot be dismissed as nits.
-- Raw reports and rationale are retained.
-- An unresolved material dispute escalates to the human.
-
-## 7. Always flagged for the human
-
-These always go to the human, even when every lens passes. The spec lists the ones expected, the build report lists the ones touched, and the ready-to-merge note names them.
+These always go to the human, even when the review passes.
 
 - Auth, permissions, signed links, secrets handling
 - Money: paid services, API keys, spend, anything that could bill
@@ -176,14 +216,11 @@ Approval rules:
 - An agent's say-so is never approval. Only the human's own words count.
 - There is no automatic merge to `main`.
 
-## 8. Measure
+## 11. Related files
 
-For every pull request, log outside the notes: agent hours per role, coding-agent runs and model per role, review rounds, and the human's review time. These show whether the factory is working.
-
-## 9. Related files
-
-- `templates/spec.md`, `templates/architect-handoff.md`, `templates/test-matrix.md`
-- `templates/build-report.md`, `templates/review.md`, `templates/ready-to-merge.md`
-- `templates/lessons-log.md`
-- `standards/definition-of-done.md`
-- `standards/ci-minutes.md`
+- [`docs/adopt.md`](adopt.md)
+- [`standards/definition-of-done.md`](../standards/definition-of-done.md)
+- [`standards/ci-minutes.md`](../standards/ci-minutes.md)
+- [`standards/brand-and-style.md`](../standards/brand-and-style.md)
+- [`standards/bot-architecture.md`](../standards/bot-architecture.md)
+- Templates kept for reference: [`templates/spec.md`](../templates/spec.md), [`templates/build-report.md`](../templates/build-report.md), [`templates/ready-to-merge.md`](../templates/ready-to-merge.md), [`templates/lessons-log.md`](../templates/lessons-log.md), [`templates/architect-handoff.md`](../templates/architect-handoff.md), [`templates/test-matrix.md`](../templates/test-matrix.md), [`templates/review.md`](../templates/review.md)
