@@ -88,6 +88,10 @@ Overall: PASS
 
 Pull-request-triggered test, lint and scan jobs are removed.
 
+Exception: `gvs-plugins` keeps its `validate.yml` workflow running on every pull request (approved by Mike, December 11, 2026). It is cheap, and public contributors rely on it.
+
+Security scanners must actually run: gitleaks and Semgrep are required to execute and pass in local verification. A missing scanner, a skipped row, or a silent skip is not acceptance (approved by Mike, December 11, 2026).
+
 ## 4. Optional `run-ci` label
 
 A repo may keep one manual check workflow that runs only when a pull request has the `run-ci` label, or by `workflow_dispatch`, for a one-off run:
