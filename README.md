@@ -6,7 +6,7 @@ This repo defines a software factory: a process for turning ideas into working s
 
 ## How it works
 
-1. **Init.** `gvs-init` starts a new repository, or onboards an existing one, and works with the human to create its baseline `docs/*-standards.md` files.
+1. **Init.** `gvs-init` starts a new repository or onboards an existing one, beginning from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`; the human approves the baseline before it is committed to `test`.
 2. **Brief and lane.** `gvs-brief` turns a request into a one-page brief with acceptance criteria and a "How to verify" line for each, and assigns a lane.
    - **Fast lane:** copy edits, content updates, and small isolated fixes. Goes straight to build.
    - **Full lane:** new features, pages, plugins, multi-file refactors, or anything touching architecture, UX patterns, or security. The human approves the brief, then `gvs-plan` breaks it into thin end-to-end slices against the repo's standards.
@@ -26,7 +26,7 @@ The full process is in [`docs/process.md`](docs/process.md). Consuming repos als
 
 | Skill | When it is used |
 |---|---|
-| `gvs-init` | Starting a new repository or onboarding an existing one: interview the human and generate the baseline `docs/*-standards.md` standards. |
+| `gvs-init` | Starting a new repository or onboarding an existing one: from a Next.js + Tailwind base template (or the closest approved shape for non-web repos), one interview round of up to 5 to 7 questions, then generate `docs/architecture-standards.md`, `docs/ui-standards.md`, and any other `docs/<topic>-standards.md`, committed to `test` only after the human approves the baseline. |
 | `gvs-brief` | Starting a new feature, page, plugin, or fix: produce a concise brief with testable acceptance criteria and choose the Fast or Full lane. |
 | `gvs-plan` | Full-lane work after the brief is approved: break it into thin end-to-end slices while enforcing the repo's Architecture Standards & Patterns document. |
 | `gvs-build` | Implementing a planned slice or Fast-lane fix on a feature branch and opening a pull request into `test`. |

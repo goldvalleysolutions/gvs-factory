@@ -26,7 +26,7 @@ This document defines **Software Factory v2** (December 11, 2026): how a change 
 
 | Skill | Used when | What it produces |
 |---|---|---|
-| `gvs-init` | Starting a new repository or onboarding an existing one | An interview with the human, and the repo's baseline `docs/*-standards.md` standards |
+| `gvs-init` | Starting a new repository or onboarding an existing one | After one interview round of up to 5 to 7 questions, `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`, committed to `test` only after the human approves the baseline |
 | `gvs-brief` | Starting a new feature, page, plugin, or fix | A one-page brief with testable acceptance criteria and a lane (Fast or Full) |
 | `gvs-plan` | Full-lane work, after the brief is approved | Thin end-to-end slices and a test/eval plan, checked against the repo's Architecture Standards & Patterns document |
 | `gvs-build` | Implementing a planned slice or a Fast-lane fix | A feature branch off `test` and a pull request into `test` |
@@ -74,7 +74,7 @@ flowchart TD
   K --> R[Run log line in factory-run-log.jsonl]
 ```
 
-1. **Init (once per repo).** `gvs-init` creates the repo's baseline `docs/*-standards.md` files with the human (section 6).
+1. **Init (once per repo).** `gvs-init` starts a new repository or onboards an existing one, beginning from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`; the human approves the baseline before it is committed to `test` (section 6).
 2. **Brief.** `gvs-brief` writes the goal, target user, in-scope items, explicit non-goals, numbered acceptance criteria each with a "How to verify" line, security and privacy constraints, and the lane.
 3. **Plan (Full lane).** `gvs-plan` reads the repo's standards, splits the work into thin end-to-end slices that can be built, reviewed, and verified independently, and maps each criterion to positive, negative, and environment checks. For plugins or agent workflows it defines the bounded evaluation set and pass criteria. At most one plan revision round, then open trade-offs go to the human.
 4. **Build.** `gvs-build` branches from `test`, follows the approved patterns, writes a failing test first for business logic, parsing, or state handling, finds the root cause before fixing, and opens a pull request into `test`. If two consecutive attempts fail on the same error, it stops and reports. It never targets `main` unless the human explicitly approved an emergency hotfix.
@@ -96,7 +96,7 @@ Every pull request from `gvs-build` includes:
 
 Each repo keeps its own living standards documents, named `docs/<topic>-standards.md`, for example `docs/architecture-standards.md`, `docs/ui-standards.md`, or `docs/ux-standards.md`.
 
-- **Bootstrapped with `gvs-init`**, which interviews the human and generates the baseline from what the repo already does.
+- **Bootstrapped with `gvs-init`**, which starts from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions with the human, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`. The baseline is committed to `test` only after the human approves it.
 - **Approved by the human** before they become the baseline.
 - **Enforced by `gvs-plan`**, which reads them before designing and names the approved shape each slice follows; **by `gvs-build`**, which follows them and sends any new pattern back through `gvs-plan`; and **by `gvs-review`**, which checks the pull request against them.
 - **Changed only with approval.** A new shape or a change to a standard needs the human's approval or clarification first. Once approved, the change is written into the document with the date and recorded in its change log, and logged as `standards_changes_approved` in the run log.
