@@ -23,24 +23,27 @@ https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/standards/brand-an
 
 Do not move to a newer `main` mid-task. The next task resolves `main` again and gets the latest automatically. Do not add a repo-level standards pin, deviations file, or version pin beyond factory `main` at task start.
 
-If `gvs-factory` is missing, private, or unreadable at that SHA, **FAIL explicitly**. Do not skip spec, architect handoff, test matrix, local verification, four lenses, or the 3-round cap.
+If `gvs-factory` is missing, private, or unreadable at that SHA, **FAIL explicitly**. Do not skip the brief and lane, the Full-lane plan, local verification, the two-pass `gvs-review`, evals for plugin or agent-behavior changes, or the 3-round cap.
 
 There is no auto-updater, service, or worktree product.
 
 ## What to follow (read at the pinned SHA)
 
-1. Spec: `templates/spec.md`
-2. Chief architect handoff and test matrix: `templates/architect-handoff.md`, `templates/test-matrix.md`
-3. Build and open a pull request into `test`: `templates/build-report.md`
-4. Independent local verification on the exact head: `scripts/verify-local.sh`
-5. Four lenses: Security, Code, Tests and evals, UX/Consistency: `templates/review.md`
-6. At most 3 review rounds, then the human. Agents must not start round 4.
-7. Only the human merges `test` into `main`.
-8. Shared standards when the task touches bots, brand, diagrams, or site/blog copy: `standards/bot-architecture.md`, `standards/readme-template.md`, `standards/brand-and-style.md`
+Software Factory v2 is defined in `docs/process.md`. In short:
+
+1. **Standards.** Follow the repo's own living `docs/*-standards.md` files (bootstrapped with `gvs-init`), plus the shared standards when the task touches bots, brand, diagrams, or site/blog copy: `standards/bot-architecture.md`, `standards/readme-template.md`, `standards/brand-and-style.md`.
+2. **Brief and lane.** `gvs-brief` writes the brief with acceptance criteria and assigns the Fast or Full lane. A Full-lane brief needs the human's approval.
+3. **Plan (Full lane).** `gvs-plan` breaks the work into thin end-to-end slices against the repo's standards.
+4. **Build.** `gvs-build` builds on a branch off `test` and opens a pull request into `test`.
+5. **Local verification** on the exact head: `scripts/verify-local.sh`. gitleaks and Semgrep must run and pass.
+6. **Review.** Independent two-pass `gvs-review` (four specialist lenses, then Arbiter triage), posted as a GitHub PR comment. At most 3 review rounds, then the human. Agents must not start round 4.
+7. **Evals.** Bounded `gvs-eval` for plugin or agent-behavior changes.
+8. **Ship.** `gvs-ship` squash-merges into `test`, writes the human-test checklist, enforces the WIP cap, and logs the run.
+9. Only the human merges `test` into `main`.
 
 Full text: the GitHub blob URLs above for `docs/process.md`, `standards/definition-of-done.md`, and the shared standards files at the pinned SHA.
 
-Advisory arbiter handles disputed findings only and has no override. Do not add extra review machinery.
+In v2 the Arbiter is Pass 2 of every `gvs-review`: it keeps real defects and dismisses nitpicks, with a strict bar for dismissing architecture, UX pattern, and security findings. Do not add extra review machinery.
 
 Keep project-specific security instructions and check commands in the consuming repo.
 
