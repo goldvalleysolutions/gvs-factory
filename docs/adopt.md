@@ -2,6 +2,10 @@
 
 This file is the entry point for other Gold Valley repos. **Do not copy** process, templates, or standards into those repos. Point here. Future factory updates happen in `gvs-factory`; consuming `AGENTS.md` files stay as pointers.
 
+## Install the skills
+
+Install the factory as a plugin so the seven `gvs-*` skills are available: `/plugin marketplace add goldvalleysolutions/gvs-factory`, then `/plugin install gvs@gvs-factory-v1`. The plugin carries the process and standards the skills read. The pinning rule below still decides which version of the process a task follows.
+
 ## Pin factory `main` for one task
 
 At the start of a task, pin goldvalleysolutions/gvs-factory `main` once for **both** the software-factory process and the shared standards (architecture, packaging, brand and style). Resolve `main` once:
