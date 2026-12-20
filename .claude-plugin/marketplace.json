@@ -1,5 +1,5 @@
 {
-  "name": "gvs-factory",
+  "name": "gvs-factory-v2",
   "owner": { "name": "Gold Valley Solutions" },
   "metadata": { "description": "Gold Valley Solutions software factory", "version": "0.1.0" },
   "plugins": [

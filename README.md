@@ -10,7 +10,7 @@ It runs in **Claude Code**, **Grok Build**, **GrokBot** and **Cursor**. Nothing 
 
 ```text
 /plugin marketplace add goldvalleysolutions/gvs-factory-v2
-/plugin install factory@gvs-factory
+/plugin install factory@gvs-factory-v2
 ```
 
 Then, in your project:

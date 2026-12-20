@@ -2,7 +2,7 @@
 
 Goal: an independent check that the build meets the spec, by someone who didn't write it.
 
-Dispatch the `tester` agent with only: `spec.md`, `test-plan.md`, the knowledge files, and the branch. It never sees the build conversation.
+Dispatch the `tester` agent with the path to `../practices/evidence.md` and only: `spec.md`, `test-plan.md`, the knowledge files, and the branch. It never sees the build conversation.
 
 The tester:
 
