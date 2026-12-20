@@ -1,9 +1,3 @@
 node_modules/
-evals/potluck/judge/results/
-evals/potluck/baseline/.next/
-evals/potluck/baseline/data/
-evals/potluck/baseline/test-results/
-evals/potluck/baseline/playwright-report/
-evals/potluck/judge/test-results/
 .DS_Store
 *.tgz

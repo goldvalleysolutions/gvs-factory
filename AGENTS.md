@@ -5,5 +5,5 @@
 - Write skills and guides by the writing-for-agents rules: steps end on a **Done when** criterion; one source of truth per meaning; positive instructions.
 - Nothing project-specific goes in this repo. Project knowledge belongs in that project's `.factory/`.
 - Host-neutral: refer to "the host's form tool", "the host's Figma MCP", never one product's tool names except as an example.
-- `evals/potluck/judge/` and `evals/potluck/po/` are hidden from approaches under test; never copy them into a workspace.
+- Evaluations live in the private `gvs-factory-evals` repo, never here: anyone who installs this plugin downloads this whole repo.
 - Run `npm test` and `claude plugin validate .` before committing.

@@ -57,7 +57,6 @@ You're needed at three points only: answering readiness questions (as a form wit
 | `.claude-plugin/marketplace.json` | Marketplace manifest |
 | `plugins/factory/` | The plugin: skills, agents, hooks, engine script, templates |
 | `plugins/factory/references/` | Pipeline, stage guides, host contract, audit report format |
-| `evals/potluck/` | Bake-off: a small Next.js app, five cards, a hidden-test judge, to compare factories |
 
 ## Develop
 
@@ -66,4 +65,4 @@ npm test                         # engine and plugin consistency tests
 claude plugin validate .         # manifest checks
 ```
 
-See `AGENTS.md` for conventions when changing the factory itself.
+See `AGENTS.md` for conventions when changing the factory itself. Evaluations live in the private `gvs-factory-evals` repo.
