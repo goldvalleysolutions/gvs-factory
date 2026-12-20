@@ -4,6 +4,17 @@ This repo defines a software factory: a process for turning ideas into working s
 
 **Software Factory v2** (December 11, 2026) runs on seven custom skills. The third-party Superpowers plugin and the earlier step-by-step process are retired. Each consuming repo keeps its own living standards in `docs/*-standards.md`, created with `gvs-init`.
 
+## Install
+
+The factory is self-contained: the seven skills ship in this repo with the process, standards, templates and `verify-local.sh` they read.
+
+```text
+/plugin marketplace add goldvalleysolutions/gvs-factory
+/plugin install gvs@gvs-factory-v1
+```
+
+Cursor reads `.cursor-plugin/plugin.json`; other hosts can load `skills/` directly. Local verification also needs gitleaks and Semgrep on the machine (trivy for container images).
+
 ## How it works
 
 1. **Init.** `gvs-init` starts a new repository or onboards an existing one, beginning from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`; the human approves the baseline before it is committed to `test`.
@@ -37,6 +48,9 @@ The full process is in [`docs/process.md`](docs/process.md). Consuming repos als
 ## Repo layout
 
 ```
+.claude-plugin/           marketplace and plugin manifests
+.cursor-plugin/           Cursor plugin manifest
+skills/gvs-*/SKILL.md     the seven skills
 LICENSE
 NOTICE
 README.md

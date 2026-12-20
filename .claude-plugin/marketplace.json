@@ -1,0 +1,13 @@
+{
+  "name": "gvs-factory-v1",
+  "owner": { "name": "Gold Valley Solutions" },
+  "metadata": { "description": "Gold Valley Solutions Software Factory (v1 process): seven gvs-* skills, standards and local verification", "version": "1.0.0" },
+  "plugins": [
+    {
+      "name": "gvs",
+      "source": "./",
+      "description": "The seven gvs-* skills with the factory process, standards, templates and verify-local.sh.",
+      "version": "1.0.0"
+    }
+  ]
+}
