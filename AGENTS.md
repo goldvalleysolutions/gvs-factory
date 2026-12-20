@@ -14,6 +14,7 @@ bash scripts/verify-local.sh
 
 ## Pointers (do not duplicate)
 
+- Skills: `skills/gvs-*/SKILL.md` (working checklists; `docs/process.md` stays the authority)
 - Process: `docs/process.md`
 - Definition of done: `standards/definition-of-done.md`
 - Bot architecture and Core packaging: `standards/bot-architecture.md`
