@@ -2,14 +2,15 @@
 
 A portable software factory. Give it a request (a Trello card, an Obsidian board item, an audit finding or plain text) and it takes it to a reviewed pull request: it checks the request is ready, writes a spec with an estimate for one approval, builds with every check green, tests independently, reviews, and explains what it did.
 
-It runs in **Claude Code**, **Grok Build**, **GrokBot** and **Cursor**. Nothing in it is specific to one host or one project: each project's standards live in that project's `.factory/` folder.
+It runs in **Claude Code**, **Grok Build**, **GrokBot** and **Cursor**. Nothing in it is specific to one host or one project: each project's standards live in that project's `.factory/` folder. It's self-contained: every skill, agent and script it uses ships in the plugin.
+
+**Needs on the machine:** git and Node 20+. Optional: `gh` (opens PRs; otherwise the branch is left for you), gitleaks and Semgrep (secret and code scans; skipped with a note if absent), and the host's Trello or Figma connectors for those intake sources.
 
 ## Install
 
 ```text
 /plugin marketplace add goldvalleysolutions/gvs-factory-v2
 /plugin install factory@gvs-factory
-/plugin install superpowers@claude-plugins-official   # recommended
 ```
 
 Then, in your project:

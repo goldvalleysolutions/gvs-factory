@@ -18,7 +18,7 @@ Run `init-profile`. It copies templates without overwriting.
 
 ## 3. Learn the project
 
-Check prerequisites: Superpowers installed (warn if missing; the factory still runs). Then detect repos: one git repo here, or several child repos (multi-repo workspace). Record them in `config.yaml` `project.repos`.
+Check the machine: git and Node 20+ are required; note which optional tools are present (`gh`, gitleaks, Semgrep) and record missing ones in the summary. Then detect repos: one git repo here, or several child repos (multi-repo workspace). Record them in `config.yaml` `project.repos`.
 
 Dispatch the `steward` agent once per repo, in parallel when the host allows. It writes the knowledge files and returns questions.
 
