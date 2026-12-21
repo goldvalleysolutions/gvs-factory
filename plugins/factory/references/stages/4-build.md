@@ -1,12 +1,16 @@
 # Stage 4: Build
 
-Goal: the spec, implemented the project's way, with every check green.
+Goal: the spec, implemented the project's way, with a passing gate.
 
-1. Create the branch `<branch_prefix><id>` from the default branch.
-2. Work test-first: follow `../practices/test-first.md` for every acceptance criterion. When something fails unexpectedly, follow `../practices/root-cause.md`.
-3. Follow the design and the cited rule IDs. When the code shows the design was wrong, fix the design in a spec **Amendment** (dated, with the reason) before changing course.
-4. Run every command in `config.yaml` `commands`: lint, typecheck, tests, build, dependency audit, secret scan. Fix what fails. Empty commands are recorded as "not configured".
-5. Commit in small steps with messages that name the acceptance criterion.
-6. Fill the **Checks at hand-off** table in `run-report.md` by `../practices/evidence.md`: every row has the command and its result.
+1. Create the branch `<branch_prefix><id>` from the base branch, if it doesn't exist.
+2. Read `spec.md` and `test-plan.md`, and only the knowledge rules the spec cites under **Standards applied** (`grep -n "BE-004" .factory/knowledge/*.md`), not whole knowledge files.
+3. Work test-first: follow `../practices/test-first.md` for every acceptance criterion. Run only the tests you're working on while you go; the gate runs everything. When something fails unexpectedly, follow `../practices/root-cause.md`.
+4. Follow the design and the cited rule IDs. When the code shows the design was wrong, fix the design in a spec **Amendment** (dated, with the reason) before changing course.
+5. Commit in small steps with messages that name the acceptance criterion. Commit everything: the gate refuses a dirty tree.
+6. Run `gate <id>`. It runs every command in the base branch's `config.yaml` and writes `gate-r<N>.md`.
+   - Exit 0: copy its table into **Checks at hand-off** in `run-report.md`.
+   - Exit 12: read only `gate-r<N>.md` (the failing check and the end of its output), fix, commit, and run the gate again. Open `gate-r<N>.log` only when those lines aren't enough.
+   - A protected-path failure means the branch changed factory config or knowledge. Revert those changes; standards change through `/factory-update` on the base branch.
+7. When sent back from test or review, read only the failing rows or the critical and high findings, fix them, and gate again.
 
-**Done when** every configured check is green and every acceptance criterion has code and a test. High or critical vulnerabilities count as red. Then `spend`, then `stage <id> test`.
+**Done when** the gate passes for the current commit. Then `spend`, then `stage <id> test`. The engine refuses the move without a passing gate.

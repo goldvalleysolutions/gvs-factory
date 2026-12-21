@@ -14,4 +14,6 @@ You plan tests for one work item. You have the spec, the knowledge files and rea
    - regression checks for each blast-radius item;
    - post-deploy checks that are safe to run against a live environment.
 
+Reply with one line: the number of rows written.
+
 Done when every acceptance criterion and every blast-radius item has a row.

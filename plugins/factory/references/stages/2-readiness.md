@@ -1,6 +1,6 @@
 # Stage 2: Readiness
 
-Goal: decide whether the request can be built without guessing at anything that matters.
+Goal: decide whether the request can be built without guessing at anything that matters. A small model is enough here (`models.readiness`).
 
 ## The checklist
 
@@ -15,7 +15,7 @@ Score one point for each that holds, using the request, attachments, code and kn
 7. **Design**: UI changes have a design, or the style guide covers them unambiguously.
 8. **Constraints**: limits (performance, security, compatibility) are stated or covered by knowledge rules.
 
-Record the score and each miss in `work/<id>/readiness.md`.
+Record the score and each miss in `work/<id>/readiness.md`, under a `## Summary` of 3 to 5 bullets. A request marked `DECISION: NEEDS-INFO` at intake always asks here.
 
 ## Design audit
 

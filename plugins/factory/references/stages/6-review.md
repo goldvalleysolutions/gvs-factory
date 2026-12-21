@@ -2,24 +2,62 @@
 
 Goal: catch what tests don't: standards breaks, security holes, and designs that work but shouldn't ship.
 
-Dispatch the `reviewer` agent with this guide's path, the diff against the default branch, the spec, `test-results.md` and the knowledge files. It reviews in three passes:
+## Passes
 
-1. **Conventions**: every changed line against the cited rules and the code around it. Findings carry the rule ID.
-2. **Security**: `security.md` rules, plus authorisation on every write (can this caller change *this* record?), input validation, secrets, injection.
-3. **Skeptic** (tier 2 and up): argue that the change is wrong. Missed cases, a simpler design, a criterion met by accident.
+Pick the passes from `config.yaml` `review`:
+
+- **always**: conventions: every changed line against the cited rules and the code around it.
+- **by surface**: for each surface in `request.md`, the passes listed under `review.surfaces` (for example `ui` adds `ux` and `ui`; `security` and `payments` add `security`).
+- **skeptic** at `review.skeptic_min_tier` and up: argue that the change is wrong. Missed cases, a simpler design, a criterion met by accident.
+
+Dispatch one `reviewer` agent (model size `models.review`; small for tier 0 and 1 with no surfaces) with this guide's path, the list of passes, and paths to `spec.md` and `test-results.md`. It reads the diff against the base branch, the changed files, and only the knowledge rules the spec cites or the diff obviously touches. One reviewer reading the diff once is cheaper than one agent per pass; for tier 3 or the strict profile, run the security pass as its own fresh agent.
+
+What each pass looks for:
+
+| Pass | Looks for |
+| --- | --- |
+| conventions | rule IDs broken, code that doesn't match its neighbours |
+| security | `security.md` rules, authorisation on every write (can this caller change *this* record?), input validation, secrets, injection |
+| ux | the flow a person goes through: states, errors, empty and loading, copy |
+| ui | `ui-style.md` rules, spacing, type, colour tokens, responsive breakpoints |
+| data | migrations reversible, backfills safe, indexes, nullability |
+| infra | CI, deploy and hosting changes, secrets in config |
+| skeptic | the strongest case that this change is wrong |
 
 Each finding gets a severity: critical, high, medium, low.
 
 ## The nitpick filter
 
-Drop findings that are taste, not rules: naming preferences with no rule, formatting a formatter owns, "consider" suggestions with no defect behind them. Count them in the run report; don't list them.
+Drop findings that are taste, not rules: naming preferences with no rule, formatting a formatter owns, "consider" suggestions with no defect behind them. Count them; don't list them.
+
+## review.md
+
+The reviewer writes `work/<id>/review.md`:
+
+```markdown
+CRITICAL: 0
+HIGH: 0
+MEDIUM: 1
+LOW: 2
+PASSES: conventions, security
+
+## Summary
+- 3 to 5 bullets
+
+## Findings
+| ID | Severity | Pass | Rule | File:line | Problem | Fix as an acceptance criterion |
+
+Nitpicks dropped: 4
+```
+
+and replies with one line: its four counts.
 
 ## Outcome
 
-- Critical or high open: back to build with the findings (`stage <id> build`). At `pipeline.review_rounds`, stop and `fail` with the findings.
+- Critical or high open: back to build with the findings (`stage <id> build`). At `pipeline.review_rounds` the engine refuses another round: ask the human with `ask`, giving the open findings as choices (fix anyway, accept the risk, drop the item).
 - Medium: fix if cheap, otherwise list in the explainer under **Left open**.
 - Low: record only.
 
 A pattern seen three or more times with no rule becomes a proposal in `work/knowledge-proposals.md`, never a direct edit to knowledge.
 
-**Done when** no critical or high finding is open. Then `stage <id> ship`.
+**Done when** `review.md` shows no critical or high finding. Then `stage <id> ship`; the engine refuses it otherwise.

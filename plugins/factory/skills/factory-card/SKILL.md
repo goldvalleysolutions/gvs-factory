@@ -7,12 +7,13 @@ argument-hint: <card id | url | audit finding group | request text>
 
 # Card
 
-The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two folders above this skill's base directory. Read `<plugin-root>/references/host-contract.md` and `<plugin-root>/references/pipeline.md` first.
+The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two folders above this skill's base directory. Read `<plugin-root>/references/pipeline.md` first, including **Context discipline**, and `<plugin-root>/references/host-contract.md` once per session.
 
 1. If `.factory/config.yaml` is missing, run `/factory-initialize` first.
 2. Work out the source from the argument: a Trello id or URL, an Obsidian board item, an audit group (`audits/<name>/…#FS-2`), or text (chat).
 3. If a work item for it already exists, behave as `/factory-resume <id>`.
-4. Otherwise run the stages in order. At each stage, read only that stage's guide in `<plugin-root>/references/stages/`, follow it to its **Done when**, then move on.
-5. Stop on exit 10 (questions), 11 (budget) or 20 (approval) and tell the human exactly what's needed and the command to continue.
+4. Otherwise run the stages in order. At each stage, read only that stage's guide in `<plugin-root>/references/stages/`, follow it to its **Done when**, then move on with the engine. When the engine refuses a move, its message says what's missing: fix that, never work around it.
+5. After approval, start the build from files: where the host can start a fresh agent, give it only the work-item path and the build guide.
+6. Stop on exit 10 (questions), 11 (budget) or 20 (approval) and tell the human exactly what's needed and the command to continue. Exit 12 means back to build.
 
-**Done when** the engine shows the item as done, or stopped with a clear ask.
+**Done when** the engine shows the item as done, rejected, or stopped with a clear ask.

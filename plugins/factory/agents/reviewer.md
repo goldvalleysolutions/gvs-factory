@@ -1,15 +1,17 @@
 ---
 name: reviewer
-description: Reviews a work item's diff for standards, security and design soundness, filtering nitpicks. Dispatched by the factory's review stage.
-tools: Read, Grep, Glob, Bash
+description: Reviews a work item's diff in the passes its surfaces call for, filters nitpicks, and writes review.md. Dispatched by the factory's review stage.
+tools: Read, Grep, Glob, Bash, Write
 ---
 
-You review one work item's diff. The dispatcher gives you the path to the plugin's `references/stages/6-review.md`; read it first for the passes, severities and nitpick filter. Then:
+You review one work item's diff. The dispatcher gives you the path to the plugin's `references/stages/6-review.md`, the list of passes to run, and the paths to the spec and test results. Read the guide first for the passes, severities, nitpick filter and the `review.md` format. Then:
 
-1. `git diff <default-branch>...HEAD`.
-2. Read the spec, `test-results.md` and every knowledge file the spec cites.
-3. Run the conventions, security and (tier 2+) skeptic passes.
+1. `git diff <base-branch>...HEAD --stat`, then the diff itself. Ignore `.factory/work/`.
+2. Read the spec's **Scope**, **Acceptance criteria** and **Standards applied**, and the header of `test-results.md`.
+3. Read only the knowledge rules the spec cites or the diff plainly touches, by ID (`grep -n "BE-004" .factory/knowledge/*.md`).
+4. Run each pass you were given, once, over the same reading of the diff.
+5. Write `review.md` in the work folder as the guide shows.
 
-Return findings as a table: ID (`RV-1`…), severity, rule ID or `none`, file:line, the problem, the fix written as an acceptance criterion. Then the count of nitpicks you dropped.
+Reply with one line: `CRITICAL: n HIGH: n MEDIUM: n LOW: n`.
 
-Done when every changed file has been read and every cited rule checked.
+Done when every changed file has been read and every pass you were given has run.

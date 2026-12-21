@@ -14,7 +14,7 @@ If `.factory/config.yaml` exists, ask one question: **update** (keep everything,
 
 ## 2. Create the profile
 
-Run `init-profile`. It copies templates without overwriting.
+Run `init-profile`. It copies templates without overwriting, including `merge-policy.yaml` (starts in `advise` mode) and `.factory/.gitignore` (keeps `board.json` and gate logs out of git).
 
 ## 3. Learn the project
 
@@ -22,7 +22,7 @@ Check the machine: git and Node 20+ are required; note which optional tools are 
 
 Dispatch the `steward` agent once per repo, in parallel when the host allows. It writes the knowledge files and returns questions.
 
-Fill `config.yaml` `commands` from package scripts, Makefiles or CI config. Ask about intake (chat, Trello board, Obsidian board), Figma, environments and PRs only if not found.
+Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs these commands, so each must work non-interactively from a clean checkout. Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about intake (chat, Trello board, Obsidian board), Figma, environments and PRs only if not found.
 
 ## 4. Executive summary
 
@@ -32,7 +32,7 @@ Show at most ten lines:
 - stack, one line;
 - repos and how they relate;
 - rule counts per area (`backend 11 · ui 10 · tests 4 · security 4`);
-- what's configured (intake, design, environments) and what isn't;
+- what's configured (intake, design, environments, merge policy mode) and what isn't;
 - the number of questions.
 
 Offer: "See the rules in detail now, or any time with `/factory-rules`."

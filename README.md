@@ -28,6 +28,8 @@ It reads the code, writes the project's standards with rule IDs, shows a short s
 | `/factory-card <request>` | One request, intake to PR |
 | `/factory-run` | Every ready card on the board |
 | `/factory-status [id]` | Where things stand |
+| `/factory-board` | Live board in your browser |
+| `/factory-reject <id> <reason>` | Drop an item, with the reason sent to its source |
 | `/factory-approve <id>` | Approve a spec and its estimate |
 | `/factory-resume <id>` | Continue after answers or a raised budget |
 | `/factory-test <id> [--env name]` | Independent test, or post-deploy checks |
@@ -42,14 +44,26 @@ It reads the code, writes the project's standards with rule IDs, shows a short s
 
 ```mermaid
 flowchart LR
-  I[Intake] --> R[Readiness] --> S[Spec + architecture]
-  S -->|approve spec and budget| B[Build]
-  B --> T[Test, fresh context] --> V[Review]
+  I[Intake: accept, ask, reject] --> R[Readiness] --> S[Spec + estimate]
+  S -->|you approve spec and budget| B[Build]
+  B --> G[Gate: scripted checks] --> T[Test, fresh context] --> V[Review]
+  G -->|fail| B
+  T -->|fail| B
   V -->|critical or high| B
-  V --> P[Ship: PR + explainer]
+  V --> G2[Gate again on synced base] --> D[Decide: merge policy + approver]
+  D -->|policy allows| M[Merge]
+  D -->|otherwise| Q[One question for you]
 ```
 
-You're needed at three points only: answering readiness questions (as a form with choices), approving the spec and its estimate, and merging the PR. Budgets warn at 100% of the estimate and stop at 150%.
+The engine moves an item only on evidence: an intake verdict, a gate that passed for the current commit, test rows that all pass, a review with no critical or high findings. The gate reads its commands from the base branch, so a branch can't change the checks that judge it, and it fails any branch that edits protected factory files.
+
+You're needed at a few points only: answering readiness questions (as a form with choices), approving the spec and its estimate, and the merge. `.factory/merge-policy.yaml` decides the merge: `advise` (the default) checks everything and leaves the merge to you; `auto` merges tier 0 and 1 items that pass every rule and the approver, on GitHub or Bitbucket, and asks you one specific question about the rest. Budgets warn at 100% of the estimate and stop at 150%.
+
+`/factory-board` serves a live board from `.factory/board.json`, which the engine rewrites on every change, whichever host is running.
+
+### Keeping runs small
+
+Runs are built to fit inside a plan's limits: files carry the work between stages, scripts run the checks and agents read a short result, each stage gets a model size from `config.yaml`, small items skip the test planner and the skeptic, and `/factory-run` gives every item a fresh context. See **Context discipline** in `plugins/factory/references/pipeline.md`.
 
 ## Repository layout
 

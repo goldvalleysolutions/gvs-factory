@@ -7,7 +7,7 @@ disable-model-invocation: true
 # Factory
 
 1. If `.factory/config.yaml` doesn't exist, say the project isn't set up and offer `/factory-initialize`. Stop.
-2. Run `node <plugin-root>/scripts/factory.mjs status` (plugin root: two folders above this skill's base directory).
+2. Run `node <plugin-root>/scripts/factory.mjs status --brief` (plugin root: two folders above this skill's base directory).
 3. Show, briefly:
    - open work items and what each is waiting on;
    - the commands below, one line each.
@@ -17,6 +17,8 @@ disable-model-invocation: true
 | `/factory-card <id or text>` | take one request from intake to PR |
 | `/factory-run` | work through every ready card on the board |
 | `/factory-status [id]` | see where things stand |
+| `/factory-board` | open the live board in a browser |
+| `/factory-reject <id> <reason>` | drop a work item, with the reason sent back to its source |
 | `/factory-resume <id>` | continue after answering questions or raising a budget |
 | `/factory-approve <id>` | approve a spec and its estimate |
 | `/factory-test <id> [--env name]` | test a work item, or run its post-deploy checks |

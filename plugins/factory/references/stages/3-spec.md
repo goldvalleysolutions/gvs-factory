@@ -8,7 +8,7 @@ Fill **Problem**, **Scope** and **Acceptance criteria** in `work/<id>/spec.md`. 
 
 ## Architect pass
 
-Read the knowledge files that apply (`stack.md`, `backend-patterns.md`, `ui-style.md`, `security.md`, ADRs, C4 diagrams). Then the code the change touches. Fill **Design**:
+Read the knowledge files that apply to the surfaces in `request.md` (`stack.md` always; `backend-patterns.md`, `ui-style.md`, `security.md`, ADRs and C4 diagrams as relevant). Then the code the change touches, found with `grep`, not by reading folders whole. Fill **Design**:
 
 - the files and components touched, following the existing structure;
 - data and API changes, with request and response shapes and every error case;
@@ -19,11 +19,11 @@ Prefer the existing way over a new one. A new pattern needs a sentence on why an
 
 ## Test plan
 
-Dispatch the `test-planner` agent with only: the spec, the knowledge files and read access to the code. It writes `test-plan.md`, including blast radius and post-deploy checks. Then check: every acceptance criterion has a test. Add any missing row yourself.
+At tier `pipeline.test_planner_min_tier` (default 2) and up, dispatch the `test-planner` agent as a fresh agent (model size `models.test`) with only paths: the spec, `knowledge/testing.md`, `knowledge/key-flows.md` and read access to the code. It writes `test-plan.md`, including blast radius and post-deploy checks. Below that tier, write `test-plan.md` yourself: one row per acceptance criterion, plus the regression checks the design's blast radius needs. Either way, check every acceptance criterion has a test and add any missing row.
 
 ## Explainer and estimate
 
-Draft `explainer.md` (it's finished at ship). Fill **Estimate** in the spec from the tier budget in `config.yaml`, adjusted for what the design shows; say why if it differs from the tier default.
+Fill the spec's `## Summary` (3 to 5 bullets: what, why, how, estimate). Draft `explainer.md` (it's finished at ship). Fill **Estimate** in the spec from the tier budget in `config.yaml`, adjusted for what the design shows; say why if it differs from the tier default.
 
 ## Approval
 
