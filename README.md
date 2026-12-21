@@ -61,7 +61,7 @@ flowchart LR
 
 The engine moves an item only on evidence: an intake verdict, a gate that passed for the current commit, test rows that all pass, a review with no critical or high findings. The gate reads its commands from the base branch, so a branch can't change the checks that judge it, and it fails any branch that edits protected factory files.
 
-You're needed at a few points only: answering readiness questions (as a form with choices), approving the spec and its estimate, and the merge. `.factory/merge-policy.yaml` decides the merge: `advise` (the default) checks everything and leaves the merge to you; `auto` merges tier 0 and 1 items that pass every rule and the approver, on GitHub or Bitbucket, and asks you one specific question about the rest. Budgets warn at 100% of the estimate and stop at 150%.
+You're needed at a few points only: answering readiness questions (as a form with choices), approving the spec and its estimate, and the merge. `.factory/merge-policy.yaml` decides the merge: `advise` (the default) checks everything, then asks you, and merges when you say so; `auto` merges tier 0 and 1 items that pass every rule and the approver, on GitHub or Bitbucket, and asks you one specific question about the rest. Budgets warn at 100% of the estimate and stop at 150%.
 
 `/factory-board` serves a live board from `.factory/board.json`, which the engine rewrites on every change, whichever host is running.
 

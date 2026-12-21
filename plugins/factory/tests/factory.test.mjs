@@ -203,7 +203,7 @@ test("the gate's verdict survives work-file commits but not code changes", () =>
   assert.throws(() => f.setStage("c1", "test", {}, cwd), /gate/);
 });
 
-test("decide escalates by policy and passes a clean low-tier item", () => {
+test("decide escalates by policy, passes a clean low-tier item, and a human yes unlocks the merge", async () => {
   const cwd = repo();
   sh(cwd, "checkout", "-q", "main");
   write(cwd, ".factory/merge-policy.yaml", "mode: auto\nauto_merge_max_tier: 1\nescalate_surfaces: [security]\nescalate_paths:\n  - package.json\n  - '**/migrations/**'\n");
@@ -225,15 +225,28 @@ test("decide escalates by policy and passes a clean low-tier item", () => {
   f.gate("c1", { sync: true }, clean);
   d = f.decide("c1", clean).state.decision;
   assert.equal(d.rules, "PASS", d.reasons.join("; "));
+  write(clean, ".factory/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  write(clean, ".factory/work/c1/review.md", "CRITICAL: 0\nHIGH: 0\n\n## Summary\n");
+  commitAll(clean, "results");
+  for (const st of ["test", "review", "ship"]) f.setStage("c1", st, {}, clean);
+  f.setPr("c1", "https://github.com/o/r/pull/9", clean);
+  await assert.rejects(f.merge("c1", { human: true }, clean), /no answer/);
+  f.ask("c1", "Merge PR 9?", { choices: ["Merge", "Not yet"] }, clean);
+  f.answer("c1", "Q1", "Merge", clean);
+  // Past the human check, the merge needs the branch pushed; this repo has no origin.
+  await assert.rejects(f.merge("c1", { human: true }, clean), /isn't pushed/);
   assert.match(fs.readFileSync(path.join(clean, ".factory/work/c1/policy-check.md"), "utf8"), /^RULES: PASS/);
 });
 
-test("merge refuses outside auto mode and before ship", async () => {
+test("merge refuses outside auto mode unless the human said yes, and before ship", async () => {
   const cwd = repo();
   f.newItem("c1", "t", {}, cwd);
-  await assert.rejects(f.merge("c1", cwd), /advise/);
+  await assert.rejects(f.merge("c1", {}, cwd), /advise.*--human/);
+  await assert.rejects(f.merge("c1", { human: true }, cwd), /shipped/);
+  write(cwd, ".factory/merge-policy.yaml", "mode: off\n");
+  await assert.rejects(f.merge("c1", { human: true }, cwd), /off/);
   write(cwd, ".factory/merge-policy.yaml", "mode: auto\n");
-  await assert.rejects(f.merge("c1", cwd), /shipped/);
+  await assert.rejects(f.merge("c1", {}, cwd), /shipped/);
   assert.equal(f.prProvider("git@github.com:o/r.git"), "github");
   assert.equal(f.prProvider("https://bitbucket.org/ws/repo.git"), "bitbucket");
   assert.deepEqual(f.bitbucketPr("https://bitbucket.org/acme/app/pull-requests/42"), { workspace: "acme", repo: "app", number: "42" });

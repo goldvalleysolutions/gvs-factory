@@ -20,7 +20,8 @@
 //   gate <id> [--sync]                     run the project's checks from the base branch's config (exit 12 on fail)
 //   pr <id> <url>                          record the work item's pull request
 //   decide <id>                            check the merge policy mechanically; writes policy-check.md
-//   merge <id>                             merge the PR when policy, approver and a synced gate all agree
+//   merge <id> [--human]                   merge the PR: in auto mode when policy, approver and a synced gate agree;
+//                                          with --human on the human's recorded yes (advise or auto mode)
 //   reject <id> <reason>                   end a work item as rejected
 //   done <id> [--pr url]                   mark shipped/done
 //   fail <id> <reason>                     mark failed (exit 1)
@@ -644,16 +645,25 @@ export function bitbucketPr(prUrl) {
   return m ? { workspace: m[1], repo: m[2], number: m[3] } : null;
 }
 
-export async function merge(id, cwd) {
+// Merges on the factory's own judgment (auto mode: policy PASS and approver APPROVE), or on the
+// human's word (--human: they answered the merge question after the latest decide, in any mode but off).
+export async function merge(id, { human = false } = {}, cwd) {
   const s = readState(id, cwd);
   const dir = workDir(id, cwd);
   const p = readPolicy(cwd);
-  if (p.mode !== "auto") refuse(`merge-policy mode is ${p.mode}: the human merges the PR`);
+  if (p.mode === "off") refuse("merge-policy mode is off: merge the PR yourself");
+  if (!human && p.mode !== "auto") refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
   if (!s.pr) refuse(`no PR recorded; run \`pr ${id} <url>\` after opening it`);
-  if (s.decision?.rules !== "PASS") refuse("run `decide` first; the merge policy must pass");
-  const d = fs.existsSync(path.join(dir, "decision.md")) ? fs.readFileSync(path.join(dir, "decision.md"), "utf8").split("\n")[0].trim() : "";
-  if (d !== "APPROVE") refuse(`decision.md starts with ${JSON.stringify(d)}, not APPROVE`);
+  if (!s.decision) refuse(`run \`decide ${id}\` first`);
+  if (human) {
+    const yes = (s.questions ?? []).some((q) => q.answer !== null && q.answeredAt > s.decision.at);
+    if (!yes) refuse(`no answer from the human since the last decide; ask with \`ask ${id} …\` and record it with \`answer\``);
+  } else {
+    if (s.decision.rules !== "PASS") refuse("the merge policy escalated; ask the human");
+    const d = fs.existsSync(path.join(dir, "decision.md")) ? fs.readFileSync(path.join(dir, "decision.md"), "utf8").split("\n")[0].trim() : "";
+    if (d !== "APPROVE") refuse(`decision.md starts with ${JSON.stringify(d)}, not APPROVE`);
+  }
   if (!s.gate?.synced || !gateHolds(s, cwd)) refuse(`run \`gate ${id} --sync\` again: the code changed since the last synced gate`);
   const branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD").out;
   const head = git(cwd, "rev-parse", "HEAD").out;
@@ -681,7 +691,7 @@ export async function merge(id, cwd) {
     });
     if (!res.ok) refuse(`Bitbucket merge failed: ${res.status} ${await res.text()}`);
   } else refuse("origin is neither GitHub nor Bitbucket; merge by hand");
-  s.merged = { at: now(), provider, method };
+  s.merged = { at: now(), provider, method, by: human ? "human" : "factory" };
   s.stage = "done";
   s.status = "done";
   s.history.push({ at: now(), stage: "done", note: `merged on ${provider}` });
@@ -912,7 +922,7 @@ async function main(argv) {
     case "decide":
       return out(decide(rest[0]));
     case "merge":
-      return out(await merge(rest[0]));
+      return out(await merge(rest[0], { human: !!flags.human }));
     case "reject":
       return out(reject(rest[0], rest.slice(1).join(" ")));
     case "done":

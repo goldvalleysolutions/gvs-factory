@@ -3,7 +3,7 @@
 #
 # mode:
 #   off     the factory never checks; you review and merge every PR
-#   advise  the factory checks and the approver writes a decision, but you merge (start here)
+#   advise  the factory checks and the approver writes a decision, then asks you; say "merge" and it merges (start here)
 #   auto    the factory merges when the rules below and the approver both pass; otherwise it asks you one question
 mode: advise
 

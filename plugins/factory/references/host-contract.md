@@ -58,7 +58,7 @@ Agents live in `plugins/factory/agents/` as Markdown with a `name`, `description
 
 ## Merging
 
-`merge <id>` merges only when `merge-policy.yaml` is in `auto` mode and the policy, the approver and a synced gate all agree. GitHub needs `gh` signed in. Bitbucket needs `BITBUCKET_TOKEN` (or `BITBUCKET_USER` and `BITBUCKET_APP_PASSWORD`) in the environment. Agents never run `gh pr merge` directly; the guard hook blocks it.
+`merge <id>` merges on its own only when `merge-policy.yaml` is in `auto` mode and the policy, the approver and a synced gate all agree. `merge <id> --human` merges on the human's yes, recorded with `answer` after the latest `decide`, in `advise` or `auto` mode. GitHub needs `gh` signed in. Bitbucket needs `BITBUCKET_TOKEN` (or `BITBUCKET_USER` and `BITBUCKET_APP_PASSWORD`) in the environment. Agents never run `gh pr merge` directly; the guard hook blocks it.
 
 ## Unattended runs
 
