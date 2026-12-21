@@ -19,10 +19,22 @@ commands:             # what the developer and tester run; detected at initializ
   secrets: ""         # e.g. gitleaks detect --no-banner; empty means skip with a note
 
 intake:
-  sources: [chat]     # chat | trello | obsidian | file
+  mode: manual        # manual: requests come in through chat or /factory-card; tickets: the factory pulls ready tickets
+  sources: [chat]     # chat | file | trello | github | jira | linear | obsidian (see references/intake-sources.md)
+  ready: ""           # what marks a ticket ready: a Trello list, a GitHub label, a Jira status or JQL, a Linear state
+  in_progress: ""     # where the factory moves a ticket it picks up (list, label or status); empty leaves it
+  review: ""          # where it moves a ticket whose PR is open
   trello:
     board: ""
-    ready_list: "Ready"
+  github:
+    repo: ""          # owner/name; issues read with gh
+  jira:
+    site: ""          # e.g. yourcompany.atlassian.net
+    project: ""
+  linear:
+    team: ""
+  obsidian:
+    board: ""         # path to the Markdown board file
   readiness_threshold: 7   # of 8 checklist points
 
 design:

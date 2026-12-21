@@ -8,11 +8,11 @@ Goal: decide whether the request is worth building and at what size, with everyt
 
 ## Steps
 
-1. Pick the id: the card's short id (`trello-ab12cd`), or a slug from the title for chat requests (`chat-edit-my-claim`).
-2. Run `new <id> <title> --tier <best guess> --source <chat|trello|obsidian|file>`. It writes `request.md` from the template.
+1. Pick the id: the ticket system and its short id (`trello-ab12cd`, `jira-IE-142`, `gh-87`), or a slug from the title for manual requests (`chat-edit-my-claim`).
+2. Run `new <id> <title> --tier <best guess> --source <chat|file|trello|github|jira|linear|obsidian>`. It writes `request.md` from the template. For a ticket, claim it as `../intake-sources.md` says.
 3. Fill `request.md`: the request verbatim under **Request** as a quote, who asked, and the link back.
 4. Pull every attachment:
-   - Trello: description, checklists, comments, every attachment. Download files into `work/<id>/attachments/`. Read images.
+   - Tickets (Trello, GitHub, Jira, Linear): description, checklists, comments, every attachment. Download files into `work/<id>/attachments/`. Read images.
    - Figma links: fetch the frames through the host's Figma MCP and save exported PNGs and tokens beside them.
    - Linked docs: fetch and save as Markdown.
    List each under **Attachments** as saved, or under **Unreachable**.
@@ -28,5 +28,7 @@ Goal: decide whether the request is worth building and at what size, with everyt
 
 - ACCEPT or NEEDS-INFO: `stage <id> readiness`.
 - REJECT: `reject <id> <reason>`, and post the reason back to the source.
+
+For tickets, post the verdict back as `../intake-sources.md` says.
 
 The engine refuses to move on without the header.

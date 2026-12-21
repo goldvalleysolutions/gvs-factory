@@ -1,32 +1,36 @@
 # gvs-factory-v2
 
-A portable software factory. Give it a request (a Trello card, an Obsidian board item, an audit finding or plain text) and it takes it to a reviewed pull request: it checks the request is ready, writes a spec with an estimate for one approval, builds with every check green, tests independently, reviews, and explains what it did.
+A portable software factory. Give it a request (a ticket from Trello, GitHub Issues, Jira or Linear, an Obsidian board item, an audit finding or plain text) and it takes it to a reviewed pull request: it checks the request is ready, writes a spec with an estimate for one approval, builds with every check green, tests independently, reviews, and explains what it did.
 
 It runs in **Claude Code**, **Grok Build**, **GrokBot** and **Cursor**. Nothing in it is specific to one host or one project: each project's standards live in that project's `.factory/` folder. It's self-contained: every skill, agent and script it uses ships in the plugin.
 
-**Needs on the machine:** git and Node 20+. Optional: `gh` (opens PRs; otherwise the branch is left for you), gitleaks and Semgrep (secret and code scans; skipped with a note if absent), and the host's Trello or Figma connectors for those intake sources.
+**Needs on the machine:** git and Node 20+. Optional: `gh` (opens PRs; otherwise the branch is left for you), gitleaks and Semgrep (secret and code scans; skipped with a note if absent), and the host's Trello, Atlassian (Jira), Linear or Figma connectors for those sources.
 
 ## Install
+
+Paste this into your coding agent, opened in your project:
+
+```text
+Install the GVS software factory in this project by following INSTALL.md in
+https://github.com/goldvalleysolutions/gvs-factory-v2
+```
+
+The agent installs the plugin, then `/factory-initialize` asks how work will reach the factory (manual requests, or tickets from Trello, GitHub Issues, Jira, Linear or an Obsidian board) and how merging should work, reads the code, writes the project's standards with rule IDs, and checks the gate passes. [`INSTALL.md`](INSTALL.md) has the details.
+
+Or by hand in Claude Code:
 
 ```text
 /plugin marketplace add goldvalleysolutions/gvs-factory-v2
 /plugin install factory@gvs-factory-v2
-```
-
-Then, in your project:
-
-```text
 /factory-initialize
 ```
-
-It reads the code, writes the project's standards with rule IDs, shows a short summary, and asks only what the code can't answer.
 
 ## Use
 
 | Command | What it does |
 | --- | --- |
 | `/factory-card <request>` | One request, intake to PR |
-| `/factory-run` | Every ready card on the board |
+| `/factory-run` | Every ready ticket in your intake source |
 | `/factory-status [id]` | Where things stand |
 | `/factory-board` | Live board in your browser |
 | `/factory-reject <id> <reason>` | Drop an item, with the reason sent to its source |

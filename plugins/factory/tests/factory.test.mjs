@@ -71,6 +71,9 @@ test("the YAML reader handles the factory's own files", () => {
   assert.equal(tpl.budget.tier2, 12);
   assert.ok(Array.isArray(tpl.pipeline.protected_paths));
   assert.equal(tpl.models.build, "large");
+  assert.equal(tpl.intake.mode, "manual");
+  assert.deepEqual(tpl.intake.sources, ["chat"]);
+  assert.equal(tpl.intake.jira.project, "");
   const pol = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/merge-policy.yaml"), "utf8"));
   assert.equal(pol.mode, "advise");
   assert.ok(pol.escalate_paths.includes("**/migrations/**"));
