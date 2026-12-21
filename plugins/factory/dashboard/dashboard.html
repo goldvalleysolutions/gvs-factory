@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory board</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #16181d; --muted: #5d6470; --line: #e2e5ea;
+    --accent: #2f6fdb; --good: #1f8a4c; --warn: #b7791f; --bad: #c53030; --you: #7b4bd1;
+    --chip: #eef1f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --panel: #1a1d23; --ink: #e8eaee; --muted: #9aa2ae; --line: #2a2f37;
+      --accent: #6f9cf0; --good: #4cc185; --warn: #e0a84a; --bad: #f07171; --you: #b18cf2; --chip: #242932; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 16px 20px 8px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  .meta { color: var(--muted); font-size: 12.5px; }
+  .filters { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .filters button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .filters button.on { border-color: var(--accent); color: var(--accent); }
+  .board { display: grid; grid-template-columns: repeat(var(--cols), minmax(190px, 1fr)); gap: 10px; padding: 8px 20px 24px; overflow-x: auto; }
+  .col { min-width: 0; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 4px 2px 8px; display: flex; justify-content: space-between; }
+  .col.you h2 { color: var(--you); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; margin-bottom: 8px; cursor: pointer; }
+  .card:hover { border-color: var(--accent); }
+  .card.waiting { border-color: var(--you); box-shadow: inset 3px 0 0 var(--you); }
+  .card.failed, .card.budget-stop { box-shadow: inset 3px 0 0 var(--bad); }
+  .card.done, .card.rejected { opacity: .7; }
+  .card .id { font-size: 11.5px; color: var(--muted); }
+  .card .title { font-weight: 600; margin: 2px 0 6px; }
+  .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+  .chip { background: var(--chip); border-radius: 6px; padding: 1px 6px; font-size: 11.5px; color: var(--muted); }
+  .chip.pass { color: var(--good); } .chip.fail { color: var(--bad); } .chip.warn { color: var(--warn); }
+  .wait { margin-top: 6px; font-size: 12px; color: var(--you); }
+  .bar { height: 4px; background: var(--chip); border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--good); }
+  .bar > i.warn { background: var(--warn); } .bar > i.over { background: var(--bad); }
+  .empty { color: var(--muted); font-size: 12px; padding: 4px 2px; }
+  aside { position: fixed; inset: 0 0 0 auto; width: min(760px, 100%); background: var(--panel); border-left: 1px solid var(--line); transform: translateX(100%); transition: transform .18s; display: grid; grid-template-rows: auto 1fr; z-index: 2; }
+  aside.open { transform: none; }
+  aside .top { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: start; }
+  aside .top h3 { margin: 0; font-size: 16px; }
+  aside .top button { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 20px; cursor: pointer; }
+  .d-body { display: grid; grid-template-columns: 190px 1fr; min-height: 0; }
+  .files { border-right: 1px solid var(--line); overflow: auto; padding: 8px; }
+  .files a { display: block; padding: 6px 8px; border-radius: 6px; color: var(--ink); text-decoration: none; font-size: 13px; }
+  .files a.on, .files a:hover { background: var(--chip); }
+  .files .first { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  pre { margin: 0; padding: 14px 18px; overflow: auto; white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .history { padding: 0 18px 12px; font-size: 12px; color: var(--muted); }
+  @media (max-width: 720px) { .d-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .files { border-right: 0; border-bottom: 1px solid var(--line); max-height: 160px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Factory board</h1>
+  <span class="meta" id="meta">Loading…</span>
+  <div class="filters" id="filters"></div>
+</header>
+<main class="board" id="board"></main>
+<aside id="drawer">
+  <div class="top"><div><div class="id" id="d-id"></div><h3 id="d-title"></h3><div class="row" id="d-chips"></div></div><button id="d-close" aria-label="Close">×</button></div>
+  <div class="d-body"><nav class="files" id="d-files"></nav><div style="overflow:auto"><div class="history" id="d-history"></div><pre id="d-text"></pre></div></div>
+</aside>
+<script>
+// Reads only .factory/board.json and the work-item files the engine lists in it.
+// The engine rewrites board.json on every state change, from any host.
+const COLUMNS = [
+  { label: 'Intake', stages: ['intake'] },
+  { label: 'Readiness', stages: ['readiness'] },
+  { label: 'Spec', stages: ['spec'] },
+  { label: 'Build', stages: ['build'] },
+  { label: 'Test', stages: ['test'] },
+  { label: 'Review', stages: ['review'] },
+  { label: 'Ship', stages: ['ship'] },
+  { label: 'Needs you', you: true },
+  { label: 'Done', end: true },
+];
+const POLL_MS = 3000;
+let board = { items: [] }, source = 'all', openId = null, openFile = null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function column(item) {
+  if (['done', 'rejected', 'failed'].includes(item.status)) return COLUMNS.at(-1);
+  if (item.waitingOn) return COLUMNS.at(-2);
+  return COLUMNS.find((c) => c.stages?.includes(item.stage)) ?? COLUMNS[0];
+}
+
+function chips(item) {
+  const out = [`<span class="chip">tier ${item.tier}</span>`];
+  for (const s of item.surfaces) out.push(`<span class="chip warn">${esc(s)}</span>`);
+  if (item.round) out.push(`<span class="chip">round ${item.round}</span>`);
+  if (item.gate) out.push(`<span class="chip ${item.gate.result === 'PASS' ? 'pass' : 'fail'}">gate ${item.gate.result === 'PASS' ? '✓' : '✗'}${item.gate.synced ? ' synced' : ''}</span>`);
+  if (item.review) out.push(`<span class="chip ${item.review.critical + item.review.high ? 'fail' : 'pass'}">review ${item.review.critical}c ${item.review.high}h</span>`);
+  if (item.decision) out.push(`<span class="chip ${item.decision.rules === 'PASS' ? 'pass' : 'warn'}">merge ${item.decision.rules === 'PASS' ? 'ok' : 'ask'}</span>`);
+  if (item.status === 'rejected') out.push('<span class="chip fail">rejected</span>');
+  if (item.status === 'failed') out.push('<span class="chip fail">failed</span>');
+  return out.join('');
+}
+
+function card(item) {
+  const b = item.budget, ratio = b.estimateUsd ? b.spentUsd / b.estimateUsd : 0;
+  const cls = ['card', item.status, item.waitingOn ? 'waiting' : ''].join(' ');
+  return `<article class="${cls}" data-id="${esc(item.id)}">
+    <div class="id">${esc(item.id)} · ${esc(item.source)}</div>
+    <div class="title">${esc(item.title)}</div>
+    <div class="row">${chips(item)}</div>
+    ${item.waitingOn ? `<div class="wait">Waiting on ${esc(item.waitingOn)}</div>` : ''}
+    <div class="bar" title="$${b.spentUsd} of $${b.estimateUsd}"><i class="${ratio >= 1.5 ? 'over' : ratio >= 1 ? 'warn' : ''}" style="width:${Math.min(100, ratio * 100 / 1.5)}%"></i></div>
+  </article>`;
+}
+
+function render() {
+  const items = board.items.filter((i) => source === 'all' || i.source === source);
+  $('board').style.setProperty('--cols', COLUMNS.length);
+  $('board').innerHTML = COLUMNS.map((c) => {
+    const mine = items.filter((i) => column(i) === c);
+    return `<section class="col ${c.you ? 'you' : ''}"><h2><span>${c.label}</span><span>${mine.length}</span></h2>${mine.map(card).join('') || '<div class="empty">—</div>'}</section>`;
+  }).join('');
+  const spent = items.reduce((t, i) => t + i.budget.spentUsd, 0);
+  const waiting = items.filter((i) => i.waitingOn && !['done', 'rejected'].includes(i.status)).length;
+  $('meta').textContent = `${items.length} items · ${waiting} waiting on you · $${spent.toFixed(2)} spent · updated ${new Date(board.updatedAt || Date.now()).toLocaleTimeString()}`;
+  const sources = ['all', ...new Set(board.items.map((i) => i.source))];
+  $('filters').innerHTML = sources.map((s) => `<button class="${s === source ? 'on' : ''}" data-source="${esc(s)}">${esc(s)}</button>`).join('');
+  if (openId) drawer(openId, false);
+}
+
+async function poll() {
+  try {
+    const res = await fetch('board.json', { cache: 'no-store' });
+    board = await res.json();
+    render();
+  } catch (e) {
+    $('meta').textContent = `Can't read board.json: ${e.message}`;
+  }
+}
+
+async function showFile(id, file) {
+  openFile = file;
+  document.querySelectorAll('#d-files a').forEach((a) => a.classList.toggle('on', a.dataset.file === file));
+  const res = await fetch(`work/${encodeURIComponent(id)}/${encodeURIComponent(file)}`, { cache: 'no-store' });
+  $('d-text').textContent = res.ok ? await res.text() : `Can't open ${file}`;
+}
+
+function preferred(files) {
+  for (const f of ['questions.md', 'policy-check.md', 'decision.md', 'review.md', 'test-results.md', 'spec.md', 'request.md'])
+    if (files.includes(f)) return f;
+  return files[0];
+}
+
+function drawer(id, reset = true) {
+  const item = board.items.find((i) => i.id === id);
+  if (!item) return;
+  openId = id;
+  $('drawer').classList.add('open');
+  $('d-id').textContent = `${item.id} · ${item.stage} · ${item.status} · $${item.budget.spentUsd} of $${item.budget.estimateUsd}`;
+  $('d-title').textContent = item.title;
+  $('d-chips').innerHTML = chips(item) + (item.pr ? ` <a class="chip" href="${esc(item.pr)}" target="_blank" rel="noopener">PR</a>` : '');
+  const files = item.files.filter((f) => f !== 'status.json');
+  $('d-files').innerHTML = files.map((f) => `<a href="#" data-file="${esc(f)}">${esc(f)}</a>`).join('');
+  $('d-history').textContent = (item.history || []).map((h) => `${h.at.slice(5, 16).replace('T', ' ')} ${h.stage}${h.note ? ` (${h.note})` : ''}`).join(' → ');
+  if (reset || !files.includes(openFile)) showFile(id, preferred(files));
+  else document.querySelectorAll('#d-files a').forEach((a) => a.classList.toggle('on', a.dataset.file === openFile));
+}
+
+document.addEventListener('click', (e) => {
+  const c = e.target.closest('.card');
+  if (c) return drawer(c.dataset.id);
+  const f = e.target.closest('#d-files a');
+  if (f) { e.preventDefault(); return showFile(openId, f.dataset.file); }
+  const s = e.target.closest('[data-source]');
+  if (s) { source = s.dataset.source; return render(); }
+  if (e.target.closest('#d-close')) { $('drawer').classList.remove('open'); openId = null; }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('drawer').classList.remove('open'); openId = null; } });
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>

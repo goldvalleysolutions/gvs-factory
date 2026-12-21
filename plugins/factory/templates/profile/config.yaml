@@ -31,10 +31,35 @@ design:
 
 pipeline:
   profile: fast       # fast: one session with a context reset before test; strict: separate agents per stage
-  review_rounds: 3
+  base_branch: main   # the gate reads its commands from this branch, so a branch can't change its own checks
+  review_rounds: 3    # build rounds before the factory stops and asks you
   branch_prefix: factory/
   pr: true            # open a PR at the end; false keeps the branch local
   auto_approve_tier0: false   # true lets tier-0 items approve their own one-paragraph spec
+  test_planner_min_tier: 2    # below this tier the spec author writes the test plan (saves a subagent)
+  protected_paths:    # the gate fails a branch that changes these; change them on the base branch with /factory-update
+    - .factory/config.yaml
+    - .factory/merge-policy.yaml
+    - .factory/knowledge/**
+
+models:               # model size per stage; each host maps sizes to its own models (see references/host-contract.md)
+  intake: medium
+  readiness: small
+  spec: large
+  build: large
+  test: medium
+  review: medium      # small for tier 0-1 with no surfaces
+  approver: medium
+
+review:               # extra review passes, chosen by the surfaces intake records
+  always: [conventions]
+  surfaces:
+    ui: [ux, ui]
+    security: [security]
+    payments: [security]
+    data: [data]
+    infra: [infra]
+  skeptic_min_tier: 2
 
 budget:               # USD per work item, by tier. Approving the spec approves its estimate.
   tier0: 1

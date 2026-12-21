@@ -8,6 +8,47 @@ import * as f from "../scripts/factory.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "factory-"));
 const CLI = path.resolve(import.meta.dirname, "../scripts/factory.mjs");
+const sh = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const write = (cwd, file, text) => {
+  fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+  fs.writeFileSync(path.join(cwd, file), text);
+};
+
+// A git repo on main with a factory profile whose test check is `node check.mjs`, on a feature branch.
+function repo({ checks = "process.exit(0)" } = {}) {
+  const cwd = tmp();
+  sh(cwd, "init", "-q", "-b", "main");
+  sh(cwd, "config", "user.email", "t@example.com");
+  sh(cwd, "config", "user.name", "t");
+  f.initProfile({}, cwd);
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: main", "  review_rounds: 2", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, "check.mjs", checks);
+  write(cwd, "app.js", "export const a = 1;\n");
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-qm", "init");
+  sh(cwd, "checkout", "-qb", "factory/c1");
+  return cwd;
+}
+
+function accept(cwd, id, { tier = 1, surfaces = "none" } = {}) {
+  write(cwd, `.factory/work/${id}/request.md`, `DECISION: ACCEPT\nTIER: ${tier}\nSURFACES: ${surfaces}\nSLICED: no\n\n# Request\n`);
+}
+
+function commitAll(cwd, msg) {
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-qm", msg);
+}
+
+function toBuild(cwd, id) {
+  f.newItem(id, "t", { tier: 1 }, cwd);
+  accept(cwd, id);
+  for (const st of ["readiness", "spec", "build"]) f.setStage(id, st, {}, cwd);
+  f.approve(id, cwd);
+}
 
 test("init-profile copies templates and keeps edits", () => {
   const cwd = tmp();
@@ -18,30 +59,181 @@ test("init-profile copies templates and keeps edits", () => {
   f.initProfile({}, cwd);
   assert.equal(fs.readFileSync(cfg, "utf8"), "edited");
   for (const d of ["work", "audits", "overrides", "telemetry", "knowledge"]) assert.ok(fs.existsSync(path.join(cwd, ".factory", d)));
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/merge-policy.yaml")));
 });
 
-test("a work item walks the pipeline and stops for approval", () => {
+test("the YAML reader handles the factory's own files", () => {
+  const y = f.parseYaml(
+    "a: 1 # note\nb:\n  c: \"x # not a comment\"\n  d: [ui, security]\n  e:\n    - one\n    - two\nf: true\ng: ''\nh:\n- x\n- y\n",
+  );
+  assert.deepEqual(y, { a: 1, b: { c: "x # not a comment", d: ["ui", "security"], e: ["one", "two"] }, f: true, g: "", h: ["x", "y"] });
+  const tpl = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/config.yaml"), "utf8"));
+  assert.equal(tpl.budget.tier2, 12);
+  assert.ok(Array.isArray(tpl.pipeline.protected_paths));
+  assert.equal(tpl.models.build, "large");
+  const pol = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/merge-policy.yaml"), "utf8"));
+  assert.equal(pol.mode, "advise");
+  assert.ok(pol.escalate_paths.includes("**/migrations/**"));
+});
+
+test("intake needs a verdict before readiness", () => {
   const cwd = tmp();
   f.initProfile({}, cwd);
-  const s = f.newItem("card-1", "Fix count", { tier: 1 }, cwd);
-  assert.equal(s.budget.estimateUsd, 4);
-  assert.ok(fs.existsSync(path.join(cwd, ".factory/work/card-1/spec.md")));
-  f.setStage("card-1", "readiness", {}, cwd);
-  f.setStage("card-1", "spec", {}, cwd);
-  const blocked = f.setStage("card-1", "build", {}, cwd);
+  f.newItem("i", "t", {}, cwd);
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /DECISION/);
+  write(cwd, ".factory/work/i/request.md", "DECISION: REJECT\n");
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /reject/);
+  f.reject("i", "Duplicates the export feature", cwd);
+  assert.equal(f.readState("i", cwd).status, "rejected");
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /rejected/);
+  f.newItem("j", "t", { tier: 1 }, cwd);
+  accept(cwd, "j", { tier: 2, surfaces: "ui, security" });
+  const s = f.setStage("j", "readiness", {}, cwd).state;
+  assert.equal(s.tier, 2);
+  assert.deepEqual(s.surfaces, ["ui", "security"]);
+  assert.equal(s.budget.estimateUsd, 12);
+});
+
+test("a work item walks the pipeline only on evidence", () => {
+  const cwd = repo();
+  f.newItem("c1", "Fix count", { tier: 1 }, cwd);
+  accept(cwd, "c1");
+  f.setStage("c1", "readiness", {}, cwd);
+  f.setStage("c1", "spec", {}, cwd);
+  const blocked = f.setStage("c1", "build", {}, cwd);
   assert.equal(blocked.code, f.EXIT.approval);
-  assert.equal(blocked.state.status, "waiting-approval");
-  const ok = f.approve("card-1", cwd);
-  assert.equal(ok.state.stage, "build");
-  for (const st of ["test", "review", "build", "test", "review", "ship"]) f.setStage("card-1", st, {}, cwd);
-  assert.equal(f.done("card-1", { pr: "https://x/pr/1" }, cwd).state.status, "done");
+  assert.equal(f.approve("c1", cwd).state.stage, "build");
+  assert.equal(f.readState("c1", cwd).round, 1);
+
+  write(cwd, "app.js", "export const a = 2;\n");
+  commitAll(cwd, "AC1");
+  assert.throws(() => f.setStage("c1", "test", {}, cwd), /gate/);
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/work/c1/gate-r1.md"), "utf8"), /^GATE: PASS/);
+  f.setStage("c1", "test", {}, cwd);
+
+  assert.throws(() => f.setStage("c1", "review", {}, cwd), /no rows/);
+  write(cwd, ".factory/work/c1/test-results.md", "| ID | Result | Evidence |\n| --- | --- | --- |\n| T1 | fail | x |\n");
+  assert.throws(() => f.setStage("c1", "review", {}, cwd), /failed/);
+  f.setStage("c1", "build", {}, cwd);
+  assert.equal(f.readState("c1", cwd).round, 2);
+  write(cwd, "app.js", "export const a = 3;\n");
+  commitAll(cwd, "fix");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  write(cwd, ".factory/work/c1/test-results.md", "| ID | Result | Evidence |\n| --- | --- | --- |\n| T1 | pass | x |\n");
+  commitAll(cwd, "results");
+  f.setStage("c1", "review", {}, cwd);
+
+  assert.throws(() => f.setStage("c1", "ship", {}, cwd), /CRITICAL/);
+  write(cwd, ".factory/work/c1/review.md", "CRITICAL: 0\nHIGH: 1\nMEDIUM: 0\nLOW: 0\n\n## Summary\n");
+  assert.throws(() => f.setStage("c1", "ship", {}, cwd), /high/);
+  write(cwd, ".factory/work/c1/review.md", "CRITICAL: 0\nHIGH: 0\nMEDIUM: 0\nLOW: 2\n\n## Summary\n");
+  f.setStage("c1", "ship", {}, cwd);
+  assert.equal(f.done("c1", { pr: "https://github.com/o/r/pull/1" }, cwd).state.status, "done");
 });
 
-test("can't skip stages", () => {
-  const cwd = tmp();
-  f.initProfile({}, cwd);
-  f.newItem("a", "t", {}, cwd);
-  assert.throws(() => f.setStage("a", "spec", {}, cwd), /jump/);
+test("review rounds are capped, and a human answer grants more", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  f.setStage("c1", "build", {}, cwd);
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  f.ask("c1", "Two rounds failed on T3. Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
+  f.answer("c1", "Q1", "One more round", cwd);
+  f.setStage("c1", "build", {}, cwd);
+  assert.equal(f.readState("c1", cwd).round, 1);
+});
+
+test("the gate fails on red checks, dirty trees and protected paths, and runs the base branch's checks", () => {
+  const cwd = repo({ checks: "console.error('boom'); process.exit(3)" });
+  f.newItem("c1", "t", {}, cwd);
+  const r = f.gate("c1", {}, cwd);
+  assert.equal(r.code, f.EXIT.gate);
+  const md = fs.readFileSync(path.join(cwd, ".factory/work/c1/gate-r1.md"), "utf8");
+  assert.match(md, /^GATE: FAIL/);
+  assert.match(md, /boom/);
+
+  write(cwd, "check.mjs", "process.exit(0)");
+  assert.match(f.gate("c1", {}, cwd).message, /clean tree/);
+  commitAll(cwd, "fix check");
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+
+  // A branch that edits its own config can't loosen the checks: the gate fails on the protected path.
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node -e \"process.exit(0)\"\n");
+  commitAll(cwd, "loosen");
+  const p = f.gate("c1", {}, cwd);
+  assert.equal(p.code, f.EXIT.gate);
+  assert.match(p.message, /protected paths/);
+});
+
+test("the gate reads its commands from the base branch", () => {
+  const cwd = repo();
+  // Unprotect config on main so the branch edit isn't caught by protected paths, then check which commands ran.
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\npipeline:\n  base_branch: main\n  protected_paths: [none-protected]\n");
+  commitAll(cwd, "config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("c1", "t", {}, cwd);
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node -e \"process.exit(0)\"\n");
+  write(cwd, "check.mjs", "process.exit(4)");
+  commitAll(cwd, "branch tries to swap the check");
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.gate);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/work/c1/gate-r1.md"), "utf8"), /node check\.mjs/);
+});
+
+test("the gate's verdict survives work-file commits but not code changes", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  f.gate("c1", {}, cwd);
+  write(cwd, ".factory/work/c1/run-report.md", "notes");
+  commitAll(cwd, "notes");
+  f.setStage("c1", "test", {}, cwd);
+  f.setStage("c1", "build", {}, cwd);
+  f.gate("c1", {}, cwd);
+  write(cwd, "app.js", "changed");
+  commitAll(cwd, "code after gate");
+  assert.throws(() => f.setStage("c1", "test", {}, cwd), /gate/);
+});
+
+test("decide escalates by policy and passes a clean low-tier item", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\nauto_merge_max_tier: 1\nescalate_surfaces: [security]\nescalate_paths:\n  - package.json\n  - '**/migrations/**'\n");
+  commitAll(cwd, "policy");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  write(cwd, "db/migrations/001.sql", "create table x();");
+  commitAll(cwd, "migration");
+  f.gate("c1", { sync: true }, cwd);
+  let d = f.decide("c1", cwd).state.decision;
+  assert.equal(d.rules, "ESCALATE");
+  assert.match(d.reasons.join(" "), /migrations/);
+
+  const clean = repo();
+  toBuild(clean, "c1");
+  write(clean, "app.js", "export const a = 5;\n");
+  commitAll(clean, "change");
+  f.gate("c1", { sync: true }, clean);
+  d = f.decide("c1", clean).state.decision;
+  assert.equal(d.rules, "PASS", d.reasons.join("; "));
+  assert.match(fs.readFileSync(path.join(clean, ".factory/work/c1/policy-check.md"), "utf8"), /^RULES: PASS/);
+});
+
+test("merge refuses outside auto mode and before ship", async () => {
+  const cwd = repo();
+  f.newItem("c1", "t", {}, cwd);
+  await assert.rejects(f.merge("c1", cwd), /advise/);
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\n");
+  await assert.rejects(f.merge("c1", cwd), /shipped/);
+  assert.equal(f.prProvider("git@github.com:o/r.git"), "github");
+  assert.equal(f.prProvider("https://bitbucket.org/ws/repo.git"), "bitbucket");
+  assert.deepEqual(f.bitbucketPr("https://bitbucket.org/acme/app/pull-requests/42"), { workspace: "acme", repo: "app", number: "42" });
 });
 
 test("questions put the item in waiting until all are answered", () => {
@@ -72,22 +264,57 @@ test("budget warns at 100% and stops at 150%", () => {
   assert.equal(f.spend("b", 1, {}, cwd).code, f.EXIT.ok);
 });
 
+test("can't skip stages", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("a", "t", {}, cwd);
+  assert.throws(() => f.setStage("a", "spec", {}, cwd), /jump/);
+});
+
+test("board.json tracks every item and the server serves it read-only", async () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("b1", "Board item", { source: "trello" }, cwd);
+  f.ask("b1", "Which?", {}, cwd);
+  const board = JSON.parse(fs.readFileSync(path.join(cwd, ".factory/board.json"), "utf8"));
+  assert.equal(board.items[0].id, "b1");
+  assert.match(board.items[0].waitingOn, /Q1/);
+  assert.ok(board.items[0].files.includes("questions.md"));
+
+  const server = f.boardServer(cwd).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = async (p, init) => {
+    const res = await fetch(base + p, init);
+    return { status: res.status, text: await res.text() };
+  };
+  assert.match((await get("/")).text, /<title>/);
+  assert.equal(JSON.parse((await get("/board.json")).text).items.length, 1);
+  assert.match((await get("/work/b1/questions.md")).text, /Which\?/);
+  assert.equal((await get("/work/b1/..%2F..%2Fconfig.yaml")).status, 404);
+  assert.equal((await get("/work/b1/status.json.tmp")).status, 404);
+  assert.equal((await get("/board.json", { method: "POST" })).status, 405);
+  server.close();
+});
+
 test("guardrails", () => {
-  for (const c of ["git push --force", "git push -f origin x", "git push origin main", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "rm -rf /", "rm -rf .git"])
+  for (const c of ["git push --force", "git push -f origin x", "git push origin main", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "rm -rf /", "rm -rf .git", "gh pr merge 3 --squash"])
     assert.equal(f.guard(c).blocked, true, c);
-  for (const c of ["git push origin factory/card-1", "git push -u origin feat/x", "git reset HEAD file", "git status", "rm -rf node_modules"])
+  for (const c of ["git push origin factory/card-1", "git push -u origin feat/x", "git reset HEAD file", "git status", "rm -rf node_modules", "gh pr create"])
     assert.equal(f.guard(c).blocked, false, c);
 });
 
 test("CLI exit codes follow the host contract", () => {
-  const cwd = tmp();
+  const cwd = repo({ checks: "process.exit(1)" });
   const run = (...a) => spawnSync("node", [CLI, ...a], { cwd, encoding: "utf8" });
-  assert.equal(run("init-profile").status, 0);
   assert.equal(run("new", "c1", "Title", "--tier", "0").status, 0);
+  assert.equal(run("gate", "c1").status, 12);
+  assert.equal(run("stage", "c1", "spec").status, 1);
   assert.equal(run("ask", "c1", "What?", "--choices", "a|b").status, 10);
   assert.equal(run("guard", "git", "push", "--force").status, 2);
   const st = JSON.parse(run("status", "c1", "--json").stdout);
   assert.equal(st[0].status, "waiting");
+  assert.match(run("status", "--brief").stdout, /c1 · intake · waiting/);
 });
 
 test("guard hook reads the host's JSON and exits 2 on a blocked command", () => {
@@ -116,5 +343,19 @@ test("plugin files are consistent", () => {
   }
   for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.ok(fs.readdirSync(path.join(root, "references/stages")).some((f) => f.startsWith(`${n}-`)));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin/plugin.json"), "utf8"));
+  const cursor = JSON.parse(fs.readFileSync(path.join(root, ".cursor-plugin/plugin.json"), "utf8"));
   assert.equal(manifest.name, "factory");
+  assert.equal(manifest.version, cursor.version);
+  assert.ok(fs.existsSync(path.join(root, "dashboard/dashboard.html")));
+  // Every engine command that a stage guide or skill tells an agent to run exists in the engine.
+  const engine = fs.readFileSync(path.join(root, "scripts/factory.mjs"), "utf8");
+  const docs = [
+    ...fs.readdirSync(path.join(root, "references/stages")).map((x) => path.join(root, "references/stages", x)),
+    path.join(root, "references/host-contract.md"),
+    path.join(root, "references/pipeline.md"),
+    ...skills.map((x) => path.join(root, "skills", x, "SKILL.md")),
+  ];
+  for (const file of docs)
+    for (const [, cmd] of fs.readFileSync(file, "utf8").matchAll(/`([a-z-]+) <id>/g))
+      assert.match(engine, new RegExp(`case "${cmd}"`), `${path.relative(root, file)} names engine command ${cmd}`);
 });

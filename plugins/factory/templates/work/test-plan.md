@@ -1,5 +1,9 @@
 # Test plan: {{title}}
 
+## Summary
+
+- 
+
 Written by the test planner without the developer's context. Every acceptance criterion has at least one test.
 
 ## Blast radius

@@ -2,6 +2,12 @@
 
 > This spec is immutable once approved. Changes after approval go in **Amendments** at the end, each dated and with a reason.
 
+## Summary
+
+<!-- 3 to 5 bullets: what, why, how, estimate. The board and the approval screen show this. -->
+
+- 
+
 ## Problem
 
 <!-- Who has the problem, what happens today, why it matters. -->

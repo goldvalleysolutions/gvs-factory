@@ -1,13 +1,13 @@
 {
   "name": "gvs-factory-v2",
   "owner": { "name": "Gold Valley Solutions" },
-  "metadata": { "description": "Gold Valley Solutions software factory", "version": "0.1.0" },
+  "metadata": { "description": "Gold Valley Solutions software factory", "version": "0.2.0" },
   "plugins": [
     {
       "name": "factory",
       "source": "./plugins/factory",
       "description": "Portable software factory: request to reviewed pull request, with on-demand audits.",
-      "version": "0.1.0"
+      "version": "0.2.0"
     }
   ]
 }
