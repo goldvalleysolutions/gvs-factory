@@ -9,7 +9,7 @@
 //
 // Commands
 //   init-profile [--force]                 create .factory/ from templates (keeps existing files)
-//   new <id> <title> [--tier N] [--source S]  start a work item in .factory/work/<id>/
+//   new <id> <title> [--tier N] [--source S]  start a work item in <state dir>/work/<id>/
 //   stage <id> <stage> [--note text]       move a work item to a stage (refused without evidence)
 //   status [<id>] [--json] [--brief]       print status (one item or all open items)
 //   ask <id> <question> [--choices a|b|c]  record a question; status becomes waiting (exit 10)
@@ -27,7 +27,7 @@
 //   fail <id> <reason>                     mark failed (exit 1)
 //   board [--port N]                       serve the dashboard on http://127.0.0.1:N (default 4870)
 //   guard <command-string>                 exit 2 if a shell command is blocked by the git guardrails
-//   telemetry <event-json>                 append one event to .factory/telemetry/events.jsonl
+//   telemetry <event-json>                 append one event to <state dir>/telemetry/events.jsonl
 //
 // Exit codes (the host contract): 0 ok, 10 waiting on a human, 11 budget stop,
 // 12 gate failed (back to build), 20 approval needed, 1 failure or refused move.
@@ -1012,7 +1012,7 @@ export function formatStatus(s, { brief = false } = {}) {
 }
 
 // ---- Board -----------------------------------------------------------------------
-// The engine rewrites .factory/board.json on every state change, so any host that
+// The engine rewrites <state dir>/board.json on every state change, so any host that
 // calls the engine keeps the dashboard current. `board` serves it locally.
 
 const BOARD_FILES = /\.(md|json|log)$/;

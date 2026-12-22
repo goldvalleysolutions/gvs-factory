@@ -62,7 +62,7 @@ Then it reads the code and writes the project's standards as rules with IDs. It 
 | `config.yaml` | Commands, intake source, budgets, model sizes | yes |
 | `merge-policy.yaml` | When the factory may merge without asking | yes |
 | `knowledge/` | The project's standards, each rule with an ID | yes |
-| `audits/`, `overrides/` | Audit reports, project-specific overrides | yes |
+| `audits/`, `overrides/` | Audit reports and project overrides, once you make any | yes |
 | `state/` | The factory's own records: work items, logs, evidence, the board | no (ignored) |
 
 ## 3. Run it
