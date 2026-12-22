@@ -7,7 +7,7 @@ argument-hint: "[what to change]"
 
 # Update
 
-1. Gather candidates: the request, `work/knowledge-proposals.md`, recent `/factory-feedback`, and telemetry (`.factory/telemetry/events.jsonl`: skills that never run, stages that hit loop or budget limits).
+1. Gather candidates: the request, `work/knowledge-proposals.md`, recent `/factory-feedback`, and telemetry (`telemetry/events.jsonl` in the factory's state directory: skills that never run, stages that hit loop or budget limits).
 2. Sort each into:
    - **Project** (knowledge or config): edit `.factory/` here.
    - **Project override** of a factory skill or template: write to `.factory/overrides/`.

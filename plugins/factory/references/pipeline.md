@@ -44,7 +44,7 @@ After each stage, record spend with `spend <id> <usd> --minutes N` using the hos
 
 Tokens go to reading. These rules keep a run small enough to finish inside a plan's limits:
 
-1. **Files carry the work, not the conversation.** Each stage writes its result to `work/<id>/` with header lines and a `## Summary`. The next stage reads those, not the chat that produced them.
+1. **Files carry the work, not the conversation.** Each stage writes its result to `work/<id>/` with header lines and a `## Summary`. `work/` is in the factory's state directory, never in the product's version control: `factory.mjs path <id>` prints the item's folder, and that's the path to hand to agents. The next stage reads those, not the chat that produced them.
 2. **Read headers first.** To learn where an item stands, run `status <id> --brief` or read a file's header lines and summary. Open a whole file only when the step needs its detail.
 3. **Pass paths, not contents.** When dispatching an agent, give it file paths. Never paste a spec, diff or log into its prompt.
 4. **Scripts run the checks.** `gate <id>` runs lint, types, tests and build and writes a short result. Read `gate-r<N>.md`; open the `.log` only when its last lines aren't enough. Never rerun the full suite by hand to see the same thing.

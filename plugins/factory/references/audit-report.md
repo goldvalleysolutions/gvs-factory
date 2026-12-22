@@ -61,4 +61,4 @@ Before writing the report, reread every finding against the source: open the who
 
 ## Proposed rules
 
-A consistency finding with `rule: none` that appears three or more times becomes a **proposed rule** in `.factory/work/knowledge-proposals.md`. It's never written into the knowledge files without your approval.
+A consistency finding with `rule: none` that appears three or more times becomes a **proposed rule** in `work/knowledge-proposals.md`, in the factory's state directory. It's never written into the knowledge files without your approval.

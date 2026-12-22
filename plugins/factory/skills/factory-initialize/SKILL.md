@@ -14,7 +14,7 @@ If `.factory/config.yaml` exists, ask one question: **update** (keep everything,
 
 ## 2. Create the profile
 
-Run `init-profile`. It copies templates without overwriting, including `merge-policy.yaml` (starts in `advise` mode) and `.factory/.gitignore` (keeps `board.json` and gate logs out of git).
+Run `init-profile`. It copies templates without overwriting, including `merge-policy.yaml` (starts in `advise` mode) and `.factory/.gitignore`, which keeps `state/` (the factory's own state: work items, telemetry, board) out of git. If the project already has `.factory/work/` from an older version, run `migrate-state` and pass on what it says to remove from git.
 
 ## 3. How you'll work
 
@@ -70,7 +70,7 @@ Ask the steward's questions at once as a form: each with 2–4 choices from what
 ## 7. Verify
 
 1. Run each command in `config.yaml` `commands` once on the current branch. Every configured one must pass; if one can't pass here, fix the command (not the project) or tell the human what's broken. A factory whose gate can't pass on the base branch can never pass a work item.
-2. `status --brief` runs without an error, and `.factory/board.json` exists.
-3. `git check-ignore .factory/board.json` prints the path.
+2. `status --brief` runs without an error, and `board.json` exists in the folder `path` prints.
+3. Unless the harness set `FACTORY_STATE_DIR` outside the project, `git check-ignore .factory/state/board.json` prints the path.
 
 **Done when** every knowledge file has rules or an explicit "nothing found", every question is answered or recorded as an assumption, `config.yaml` has its commands and intake, and the checks above pass. Finish with the next step that fits the intake: "Try `/factory-card <request>`" (manual) or "Mark a small ticket ready, then run `/factory-run`" (tickets), and "Open `/factory-board` to watch it".

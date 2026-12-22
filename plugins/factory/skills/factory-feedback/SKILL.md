@@ -7,4 +7,4 @@ argument-hint: "[id] <feedback>"
 
 # Feedback
 
-Append to `.factory/work/feedback.md`: date, work item (if any), the feedback in the human's words, and the stage it concerns. Record it in telemetry with `telemetry '{"type":"feedback","id":"…"}'`. If the fix is obvious and small, offer `/factory-update` now.
+Append to `work/feedback.md` in the factory's state directory (`factory.mjs path` prints it): date, work item (if any), the feedback in the human's words, and the stage it concerns. Record it in telemetry with `telemetry '{"type":"feedback","id":"…"}'`. If the fix is obvious and small, offer `/factory-update` now.

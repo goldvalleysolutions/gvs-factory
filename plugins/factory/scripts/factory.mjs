@@ -41,9 +41,13 @@ import { fileURLToPath } from "node:url";
 export const STAGES = ["intake", "readiness", "spec", "approval", "build", "test", "review", "ship", "done"];
 export const EXIT = { ok: 0, waiting: 10, budget: 11, gate: 12, approval: 20, failed: 1 };
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORK_PREFIX = ".factory/work/";
-// Files the engine itself writes; they never invalidate a gate or count as a code change.
-const isFactoryRecord = (f) => f.startsWith(WORK_PREFIX) || f.startsWith(".factory/telemetry/") || f === ".factory/board.json";
+// The factory's own records: its state directory when it sits in the workspace, and the folders older
+// versions kept in version control. They never invalidate a gate or count as a code change.
+function isFactoryRecord(f, cwd) {
+  if (f.startsWith(".factory/state/") || f.startsWith(".factory/work/") || f.startsWith(".factory/telemetry/") || f === ".factory/board.json") return true;
+  const rel = path.relative(path.resolve(cwd ?? process.cwd()), stateDir(cwd)).split(path.sep).join("/");
+  return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && (f === rel || f.startsWith(`${rel}/`));
+}
 const DEFAULT_PROTECTED = [".factory/config.yaml", ".factory/merge-policy.yaml", ".factory/knowledge/**"];
 const COMMAND_ORDER = ["install", "lint", "typecheck", "test", "e2e", "build", "audit", "secrets"];
 
@@ -56,9 +60,43 @@ export function factoryDir(cwd = process.cwd()) {
   return path.join(cwd, ".factory");
 }
 
+// The factory's own state: work items, telemetry and the board. The harness chooses where it lives with
+// FACTORY_STATE_DIR and keeps it durable; by default it's `.factory/state/`, which the profile keeps out
+// of version control. It never travels with the product's code.
+export function stateDir(cwd = process.cwd()) {
+  const env = process.env.FACTORY_STATE_DIR;
+  return env ? path.resolve(cwd, env) : path.join(factoryDir(cwd), "state");
+}
+
 export function workDir(id, cwd) {
   if (!/^[A-Za-z0-9._-]+$/.test(id)) throw new Error(`Bad work id: ${id}`);
-  return path.join(factoryDir(cwd), "work", id);
+  return path.join(stateDir(cwd), "work", id);
+}
+
+const LEGACY_DIRS = ["work", "telemetry"];
+
+// Copies work items and telemetry that older versions kept in `.factory/` into the state directory.
+// Version control is the harness's: it says what to remove there, and touches nothing.
+export function migrateState(cwd) {
+  const fdir = factoryDir(cwd);
+  const dest = stateDir(cwd);
+  let items = 0;
+  for (const d of LEGACY_DIRS) {
+    const src = path.join(fdir, d);
+    if (!fs.existsSync(src)) continue;
+    fs.mkdirSync(path.join(dest, d), { recursive: true });
+    if (d === "work") items += fs.readdirSync(src).filter((x) => fs.existsSync(path.join(src, x, "status.json"))).length;
+    copyTree(src, path.join(dest, d), false);
+  }
+  const legacy = [...LEGACY_DIRS.map((d) => `.factory/${d}`), ".factory/board.json"].filter((p) => fs.existsSync(path.join(cwd ?? process.cwd(), p)));
+  return {
+    dir: dest,
+    items,
+    legacy,
+    message: legacy.length
+      ? `Copied ${items} work item(s) to ${dest}. Remove the old copies from version control (git: \`git rm -r --cached ${legacy.join(" ")}\`, then delete them and commit), and make sure \`.factory/.gitignore\` lists \`state/\`.`
+      : `Nothing to migrate; state is in ${dest}.`,
+  };
 }
 
 function now() {
@@ -193,7 +231,11 @@ function readConfigBudget(tier, cwd) {
 
 export function readState(id, cwd) {
   const file = path.join(workDir(id, cwd), "status.json");
-  if (!fs.existsSync(file)) throw new Error(`No work item ${id}`);
+  if (!fs.existsSync(file)) {
+    if (fs.existsSync(path.join(factoryDir(cwd), "work", id, "status.json")))
+      throw new Error(`Work item ${id} is in the old place, .factory/work/; run \`migrate-state\` to move it into the factory's state directory`);
+    throw new Error(`No work item ${id}`);
+  }
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
@@ -207,14 +249,26 @@ function writeState(state, cwd) {
   state.updatedAt = now();
   const dir = workDir(state.id, cwd);
   fs.mkdirSync(dir, { recursive: true });
-  atomicWrite(path.join(dir, "status.json"), JSON.stringify(state, null, 2) + "\n");
+  const file = path.join(dir, "status.json");
+  // status.json is the snapshot; events.jsonl is the item's append-only log of what changed.
+  let prev = {};
+  try {
+    prev = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {}
+  const changed = Object.keys({ ...prev, ...state }).filter((k) => k !== "updatedAt" && JSON.stringify(prev[k]) !== JSON.stringify(state[k]));
+  const last = state.history?.at(-1);
+  fs.appendFileSync(
+    path.join(dir, "events.jsonl"),
+    JSON.stringify({ at: state.updatedAt, stage: state.stage, status: state.status, round: state.round ?? 0, changed, ...(last?.note && changed.includes("history") ? { note: last.note } : {}) }) + "\n",
+  );
+  atomicWrite(file, JSON.stringify(state, null, 2) + "\n");
   telemetry({ type: "state", id: state.id, stage: state.stage, status: state.status }, cwd);
   writeBoard(cwd);
   return state;
 }
 
 export function telemetry(event, cwd) {
-  const dir = path.join(factoryDir(cwd), "telemetry");
+  const dir = path.join(stateDir(cwd), "telemetry");
   if (!fs.existsSync(factoryDir(cwd))) return;
   fs.mkdirSync(dir, { recursive: true });
   fs.appendFileSync(path.join(dir, "events.jsonl"), JSON.stringify({ at: now(), ...event }) + "\n");
@@ -240,7 +294,7 @@ export function initProfile({ force = false } = {}, cwd) {
   const dest = factoryDir(cwd);
   fs.mkdirSync(dest, { recursive: true });
   const written = copyTree(path.join(PLUGIN_ROOT, "templates", "profile"), dest, force);
-  for (const d of ["work", "audits", "overrides", "telemetry"]) fs.mkdirSync(path.join(dest, d), { recursive: true });
+  for (const d of ["audits", "overrides"]) fs.mkdirSync(path.join(dest, d), { recursive: true });
   return { dir: dest, written };
 }
 
@@ -309,7 +363,14 @@ function isGitRepo(cwd) {
   return git(cwd, "rev-parse", "--is-inside-work-tree").out === "true";
 }
 
-function revision(cwd) {
+// The id of the code as it is now. The harness can supply it with FACTORY_REVISION_CMD (a command that
+// prints one); otherwise it's the git commit. The engine only reads version control, never writes to it.
+export function revision(cwd) {
+  const cmd = process.env.FACTORY_REVISION_CMD;
+  if (cmd) {
+    const r = spawnSync(cmd, { cwd: cwd ?? process.cwd(), shell: true, encoding: "utf8" });
+    return r.status === 0 ? (r.stdout ?? "").trim() || null : null;
+  }
   return isGitRepo(cwd) ? git(cwd, "rev-parse", "HEAD").out : null;
 }
 
@@ -340,11 +401,12 @@ export function matches(file, globs) {
 function gateHolds(state, cwd) {
   const g = state.gate;
   if (!g || g.result !== "PASS") return false;
-  if (!isGitRepo(cwd)) return false;
-  const head = git(cwd, "rev-parse", "HEAD").out;
+  const head = revision(cwd);
+  if (!head) return false;
   if (head === g.commit) return true;
+  if (process.env.FACTORY_REVISION_CMD || !isGitRepo(cwd)) return false;
   const r = git(cwd, "diff", "--name-only", g.commit, head);
-  return r.ok && r.out.split("\n").filter(Boolean).every(isFactoryRecord);
+  return r.ok && r.out.split("\n").filter(Boolean).every((f) => isFactoryRecord(f, cwd));
 }
 
 // ---- Lifecycle -------------------------------------------------------------------
@@ -431,7 +493,7 @@ export function scope(id, cwd) {
   if (r.from && isGitRepo(cwd)) {
     const d = git(cwd, "diff", "--name-only", r.from, "HEAD");
     const u = git(cwd, "ls-files", "--others", "--exclude-standard");
-    changed = [...new Set([...d.out.split("\n"), ...u.out.split("\n")])].filter((f) => f && !isFactoryRecord(f));
+    changed = [...new Set([...d.out.split("\n"), ...u.out.split("\n")])].filter((f) => f && !isFactoryRecord(f, cwd));
   }
   return { id, round: s.round, full: false, from: r.from, items: r.items, findings: r.findings, gate: r.gate, granted: r.granted, changed };
 }
@@ -483,6 +545,7 @@ export function setStage(id, stage, { note } = {}, cwd) {
     s.reworkGranted = false;
   } else if (to > from) checkEvidence(s, stage, cwd);
   if (stage === "build" && (to < from || !s.round)) s.round = (s.round ?? 0) + 1;
+  if (to < from) clearHandover(s);
   s.stage = stage;
   s.status = "running";
   s.history.push({ at: now(), stage, ...(note ? { note } : {}) });
@@ -569,6 +632,10 @@ export function raise(id, usd, reason, cwd) {
 // checks that judge it. Agents read the short gate-*.md, not the full log.
 
 function commandsFromBase(cwd) {
+  if (!isGitRepo(cwd)) {
+    const cfg = readConfig(cwd);
+    return { commands: cfg.commands ?? {}, protectedPaths: cfg.pipeline?.protected_paths, from: "the working tree (no git)" };
+  }
   const ref = baseRef(cwd);
   const r = git(cwd, "show", `${ref}:.factory/config.yaml`);
   if (r.ok && r.out) {
@@ -585,42 +652,63 @@ function tail(text, n = 30) {
 
 export function gate(id, { sync = false } = {}, cwd) {
   const s = readState(id, cwd);
-  if (!isGitRepo(cwd)) refuse("the gate needs a git repository");
+  const head = revision(cwd);
+  if (!head) refuse("the gate needs a revision id for the code: use git, or have the harness set FACTORY_REVISION_CMD to a command that prints one");
+  const hasGit = isGitRepo(cwd);
   const dir = workDir(id, cwd);
   const round = s.round || 1;
   const rows = [];
   let log = "";
   let failure = null;
-  const ref = baseRef(cwd);
+  const ref = hasGit ? baseRef(cwd) : null;
 
   if (sync) {
-    if (ref.startsWith("origin/")) git(cwd, "fetch", "origin", ref.slice("origin/".length));
-    const m = git(cwd, "merge", "--no-edit", ref);
-    rows.push([`sync with ${ref}`, m.ok ? "pass" : "fail", ""]);
-    log += `$ git merge --no-edit ${ref}\n${m.out}\n${m.err}\n\n`;
-    if (!m.ok) {
-      git(cwd, "merge", "--abort");
-      failure = { name: "sync", output: `${m.out}\n${m.err}` };
+    // Bringing the work up to date with the base is the harness's job (merge or rebase, its choice).
+    // The gate only checks it happened.
+    if (!hasGit) rows.push(["contains the base", "not checked", "no git: the harness vouches the workspace is up to date"]);
+    else {
+      const has = spawnSync("git", ["merge-base", "--is-ancestor", ref, "HEAD"], { cwd: cwd ?? process.cwd() }).status === 0;
+      rows.push([`contains ${ref}`, has ? "pass" : "fail", ""]);
+      if (!has)
+        failure = {
+          name: "sync",
+          output: `The work doesn't contain ${ref}. Bring it up to date with the base (merge or rebase), resolve any conflicts, and run the gate again.`,
+        };
+      else if (s.gate?.result === "PASS" && s.gate.commit === head) {
+        // Already up to date and unchanged since the last passing gate: its result stands.
+        const name = `gate-r${round}-synced`;
+        fs.writeFileSync(
+          path.join(dir, `${name}.md`),
+          [`GATE: PASS`, `COMMIT: ${head}`, `ROUND: ${round}`, `SYNCED: yes`, "", "## Summary", "", `- The work already contains ${ref} and hasn't changed since \`${s.gate.file}\` passed; that result stands`, ""].join("\n"),
+        );
+        s.gate = { ...s.gate, synced: true, at: now(), file: `${name}.md` };
+        writeState(s, cwd);
+        return { state: s, code: EXIT.ok, message: `GATE: PASS (synced; reused ${s.gate.file.replace("-synced", "")})` };
+      }
     }
   }
 
-  const dirty = git(cwd, "status", "--porcelain")
-    .out.split("\n")
-    .filter(Boolean)
-    .map((l) => l.slice(3))
-    .filter((f) => !isFactoryRecord(f));
-  if (dirty.length) {
-    rows.push(["clean tree", "fail", `${dirty.length} uncommitted file(s)`]);
-    failure ??= { name: "clean tree", output: `Commit these first:\n${dirty.join("\n")}` };
-  }
+  if (hasGit) {
+    const dirty = git(cwd, "status", "--porcelain")
+      .out.split("\n")
+      .filter(Boolean)
+      .map((l) => l.slice(3))
+      .filter((f) => !isFactoryRecord(f, cwd));
+    if (dirty.length) {
+      rows.push(["clean tree", "fail", `${dirty.length} uncommitted file(s)`]);
+      failure ??= { name: "clean tree", output: `Commit these first:\n${dirty.join("\n")}` };
+    }
+  } else rows.push(["clean tree", "not checked", "no git"]);
 
   const { commands, protectedPaths, from } = commandsFromBase(cwd);
   const protectedList = Array.isArray(protectedPaths) && protectedPaths.length ? protectedPaths : DEFAULT_PROTECTED;
-  const touched = changedFiles(cwd, ref).filter((f) => matches(f, protectedList));
-  if (touched.length) {
-    rows.push(["protected paths", "fail", touched.join(", ")]);
-    failure ??= { name: "protected paths", output: `The branch changes protected files:\n${touched.join("\n")}\nChange these through /factory-update on the base branch.` };
-  } else rows.push(["protected paths", "pass", ""]);
+  if (hasGit) {
+    const touched = changedFiles(cwd, ref).filter((f) => matches(f, protectedList));
+    if (touched.length) {
+      rows.push(["protected paths", "fail", touched.join(", ")]);
+      failure ??= { name: "protected paths", output: `The branch changes protected files:\n${touched.join("\n")}\nChange these through /factory-update on the base branch.` };
+    } else rows.push(["protected paths", "pass", ""]);
+  } else rows.push(["protected paths", "not checked", "no git"]);
 
   if (!failure) {
     for (const name of COMMAND_ORDER) {
@@ -644,7 +732,7 @@ export function gate(id, { sync = false } = {}, cwd) {
   }
 
   const result = failure ? "FAIL" : "PASS";
-  const commit = git(cwd, "rev-parse", "HEAD").out;
+  const commit = head;
   const name = `gate-r${round}${sync ? "-synced" : ""}`;
   const md = [
     `GATE: ${result}`,
@@ -666,6 +754,7 @@ export function gate(id, { sync = false } = {}, cwd) {
   fs.writeFileSync(path.join(dir, `${name}.md`), md);
   fs.writeFileSync(path.join(dir, `${name}.log`), log);
   s.gate = { result, commit, round, synced: sync, at: now(), failedAt: failure?.name ?? null, file: `${name}.md` };
+  clearHandover(s);
   writeState(s, cwd);
   return { state: s, code: failure ? EXIT.gate : EXIT.ok, message: `GATE: ${result}${failure ? ` at ${failure.name} (read ${name}.md)` : ""}` };
 }
@@ -681,10 +770,10 @@ export function decide(id, cwd) {
   const surf = (s.surfaces ?? []).filter((x) => (p.escalate_surfaces ?? []).includes(x));
   if (surf.length) reasons.push(`touches ${surf.join(", ")}`);
   if (isGitRepo(cwd)) {
-    const files = changedFiles(cwd, baseRef(cwd)).filter((f) => !isFactoryRecord(f));
+    const files = changedFiles(cwd, baseRef(cwd)).filter((f) => !isFactoryRecord(f, cwd));
     const hit = files.filter((f) => matches(f, p.escalate_paths));
     if (hit.length) reasons.push(`changes escalated paths: ${hit.slice(0, 8).join(", ")}${hit.length > 8 ? ` and ${hit.length - 8} more` : ""}`);
-  }
+  } else if ((p.escalate_paths ?? []).length) reasons.push("can't list the changed files without git, so escalated paths can't be ruled out");
   if (!s.gate?.synced || !gateHolds(s, cwd)) reasons.push("no passing gate after syncing with the base branch");
   const h = header(path.join(dir, "review.md"));
   if (Number(h.CRITICAL) || Number(h.HIGH)) reasons.push("open critical or high review findings");
@@ -692,7 +781,7 @@ export function decide(id, cwd) {
   if (p.escalate_over_estimate && s.budget.spentUsd > s.budget.estimateUsd)
     reasons.push(`spend $${s.budget.spentUsd} is over the $${s.budget.estimateUsd} estimate`);
   const verdict = reasons.length ? "ESCALATE" : "PASS";
-  const commit = isGitRepo(cwd) ? git(cwd, "rev-parse", "HEAD").out : "";
+  const commit = revision(cwd) ?? "";
   fs.writeFileSync(
     path.join(dir, "policy-check.md"),
     [
@@ -711,28 +800,69 @@ export function decide(id, cwd) {
   return { state: s, code: EXIT.ok, message: `RULES: ${verdict}${reasons.length ? ` (${reasons.join("; ")})` : ""} · mode ${p.mode}` };
 }
 
-export function prProvider(remoteUrl) {
-  if (/github\.com[/:]/.test(remoteUrl)) return "github";
-  if (/bitbucket\.org[/:]/.test(remoteUrl)) return "bitbucket";
-  return "unknown";
+// A new gate or a rework round voids a merge clearance and an outstanding delivery request.
+function clearHandover(s) {
+  delete s.mergeApproved;
+  if (s.status === "waiting-merge" || s.status === "waiting-delivery") s.status = "running";
 }
 
-export function bitbucketPr(prUrl) {
-  const m = String(prUrl).match(/bitbucket\.org\/([^/]+)\/([^/]+)\/pull-requests\/(\d+)/);
-  return m ? { workspace: m[1], repo: m[2], number: m[3] } : null;
+// Hands the change over for delivery. The harness opens it (a PR, a merge request, a patch) with
+// whatever it has, then records the reference with `delivered`.
+export function deliver(id, cwd) {
+  const s = readState(id, cwd);
+  if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be delivered`);
+  if (!s.gate?.synced || !gateHolds(s, cwd)) refuse(`run \`gate ${id} --sync\` first: delivery needs a passing gate on the code as it is, up to date with the base`);
+  const dir = workDir(id, cwd);
+  const evidenceDir = path.join(dir, "evidence");
+  const cfg = readConfig(cwd);
+  const d = {
+    id,
+    title: s.title,
+    revision: s.gate.commit,
+    base: cfg?.pipeline?.base_branch || "main",
+    branch: isGitRepo(cwd) ? git(cwd, "rev-parse", "--abbrev-ref", "HEAD").out : null,
+    description: path.join(dir, "explainer.md"),
+    evidence: fs.existsSync(evidenceDir) ? fs.readdirSync(evidenceDir).sort().map((f) => path.join(evidenceDir, f)) : [],
+    source: s.source,
+    at: now(),
+  };
+  atomicWrite(path.join(dir, "delivery.json"), JSON.stringify(d, null, 2) + "\n");
+  s.delivery = { requestedAt: d.at, revision: d.revision, ref: s.pr ?? null };
+  s.status = "waiting-delivery";
+  writeState(s, cwd);
+  return {
+    state: s,
+    code: EXIT.ok,
+    message: `Ready to deliver: open ${d.branch ? `${d.branch} into ${d.base}` : "the change"} titled "${d.title}", with ${d.description} as the description and the evidence attached, then \`delivered ${id} <reference>\``,
+  };
 }
 
-// Merges on the factory's own judgment (auto mode: policy PASS and approver APPROVE), or on the
-// human's word (--human: they answered the merge question after the latest decide, in any mode but off).
-export async function merge(id, { human = false } = {}, cwd) {
+// The harness reports where the change was delivered: a PR URL, a merge request id, a patch reference.
+export function delivered(id, ref, cwd) {
+  if (!ref || !String(ref).trim()) refuse(`\`delivered ${id}\` needs the delivery's reference, such as the PR URL`);
+  const s = readState(id, cwd);
+  if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be delivered`);
+  s.pr = String(ref).trim();
+  s.delivery = { ...(s.delivery ?? {}), ref: s.pr, deliveredAt: now() };
+  if (s.status === "waiting-delivery") s.status = "running";
+  s.history.push({ at: now(), stage: "ship", note: `delivered ${s.pr}` });
+  writeState(s, cwd);
+  return { state: s, code: EXIT.ok };
+}
+
+// Authorises the merge: in auto mode on the policy and the approver, otherwise on the human's yes
+// recorded after the latest decide. The harness merges and reports it with `merged`.
+export function merge(id, { human = false } = {}, cwd) {
   const s = readState(id, cwd);
   const dir = workDir(id, cwd);
   const p = readPolicy(cwd);
-  if (p.mode === "off") refuse("merge-policy mode is off: merge the PR yourself");
+  if (p.mode === "off") refuse("merge-policy mode is off: the human merges, and the harness records it with `merged`");
   if (!human && p.mode !== "auto") refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
-  if (!s.pr) refuse(`no PR recorded; run \`pr ${id} <url>\` after opening it`);
+  if (!s.pr) refuse(`nothing delivered yet: \`deliver ${id}\`, then the harness records \`delivered ${id} <reference>\``);
   if (!s.decision) refuse(`run \`decide ${id}\` first`);
+  if (s.gate?.commit && s.decision.commit && s.decision.commit !== s.gate.commit)
+    refuse(`the code changed since \`decide ${id}\`; decide again, and ask again if the human must say yes`);
   if (human) {
     const yes = (s.questions ?? []).some((q) => q.answer !== null && q.answeredAt > s.decision.at);
     if (!yes) refuse(`no answer from the human since the last decide; ask with \`ask ${id} …\` and record it with \`answer\``);
@@ -742,51 +872,46 @@ export async function merge(id, { human = false } = {}, cwd) {
     if (d !== "APPROVE") refuse(`decision.md starts with ${JSON.stringify(d)}, not APPROVE`);
   }
   if (!s.gate?.synced || !gateHolds(s, cwd)) refuse(`run \`gate ${id} --sync\` again: the code changed since the last synced gate`);
-  const branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD").out;
-  const head = git(cwd, "rev-parse", "HEAD").out;
-  const remote = git(cwd, "rev-parse", `origin/${branch}`).out;
-  if (head !== remote) refuse(`${branch} isn't pushed: local ${head.slice(0, 7)}, origin ${remote.slice(0, 7) || "missing"}`);
-  const provider = prProvider(git(cwd, "remote", "get-url", "origin").out);
-  const method = p.merge_method || "squash";
-  if (provider === "github") {
-    const r = spawnSync("gh", ["pr", "merge", String(s.pr), `--${method}`], { cwd, encoding: "utf8" });
-    if (r.status !== 0) refuse(`gh pr merge failed: ${(r.stderr || r.stdout).trim()}`);
-  } else if (provider === "bitbucket") {
-    const pr = bitbucketPr(s.pr);
-    if (!pr) refuse(`can't read a Bitbucket PR from ${s.pr}`);
-    const token = process.env.BITBUCKET_TOKEN;
-    const basic = process.env.BITBUCKET_USER && process.env.BITBUCKET_APP_PASSWORD;
-    if (!token && !basic) refuse("set BITBUCKET_TOKEN, or BITBUCKET_USER and BITBUCKET_APP_PASSWORD, to merge on Bitbucket");
-    const auth = token
-      ? `Bearer ${token}`
-      : `Basic ${Buffer.from(`${process.env.BITBUCKET_USER}:${process.env.BITBUCKET_APP_PASSWORD}`).toString("base64")}`;
-    const strategy = { squash: "squash", merge: "merge_commit", rebase: "fast_forward" }[method] ?? "squash";
-    const res = await fetch(`https://api.bitbucket.org/2.0/repositories/${pr.workspace}/${pr.repo}/pullrequests/${pr.number}/merge`, {
-      method: "POST",
-      headers: { Authorization: auth, "Content-Type": "application/json" },
-      body: JSON.stringify({ merge_strategy: strategy }),
-    });
-    if (!res.ok) refuse(`Bitbucket merge failed: ${res.status} ${await res.text()}`);
-  } else refuse("origin is neither GitHub nor Bitbucket; merge by hand");
-  s.merged = { at: now(), provider, method, by: human ? "human" : "factory" };
+  s.mergeApproved = { by: human ? "human" : "policy", ref: s.pr, method: p.merge_method || "squash", revision: s.gate.commit, at: now() };
+  s.status = "waiting-merge";
+  writeState(s, cwd);
+  return { state: s, code: EXIT.ok, message: `Cleared to merge ${s.pr} (${s.mergeApproved.method}). The harness merges it, then \`merged ${id}\`.` };
+}
+
+// The harness reports the delivery merged, whoever merged it.
+export function merged(id, cwd) {
+  const s = readState(id, cwd);
+  if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
+  if (!s.pr) refuse(`nothing delivered yet; record the delivery with \`delivered ${id} <reference>\` first`);
+  s.merged = { at: now(), by: s.mergeApproved?.by ?? "human", ref: s.pr };
   s.stage = "done";
   s.status = "done";
-  s.history.push({ at: now(), stage: "done", note: `merged on ${provider}` });
+  s.history.push({ at: now(), stage: "done", note: `merged ${s.pr}` });
   writeState(s, cwd);
   return { state: s, code: EXIT.ok, message: `Merged ${s.pr}` };
 }
 
-export function setPr(id, pr, cwd) {
-  const s = readState(id, cwd);
-  s.pr = pr;
-  writeState(s, cwd);
-  return { state: s, code: EXIT.ok };
+// Approved merges the guard lets through: the harness merges exactly what the engine cleared.
+export function approvedMerges(cwd) {
+  try {
+    return listItems(cwd)
+      .filter((x) => x.status === "waiting-merge" && x.mergeApproved?.ref)
+      .flatMap((x) => [x.mergeApproved.ref, x.mergeApproved.ref.match(/\/pull\/(\d+)/)?.[1]].filter(Boolean));
+  } catch {
+    return [];
+  }
 }
 
+// Older name for `delivered`.
+export function setPr(id, pr, cwd) {
+  return delivered(id, pr, cwd);
+}
+
+// Finishes an item the factory won't merge: merge policy off, or the PR left with the human.
 export function done(id, { pr } = {}, cwd) {
   const s = readState(id, cwd);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be done`);
-  if (isGitRepo(cwd) && !gateHolds(s, cwd)) refuse(`the gate no longer matches the code; run \`gate ${id} --sync\``);
+  if (!s.pr && !pr && !gateHolds(s, cwd)) refuse(`the gate no longer matches the code; run \`gate ${id} --sync\``);
   s.stage = "done";
   s.status = "done";
   if (pr) s.pr = pr;
@@ -814,7 +939,7 @@ export function fail(id, reason, cwd) {
 }
 
 export function listItems(cwd) {
-  const dir = path.join(factoryDir(cwd), "work");
+  const dir = path.join(stateDir(cwd), "work");
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
@@ -827,6 +952,8 @@ export function waitingOn(s) {
   if (s.status === "budget-stop") return "a raised budget";
   const open = (s.questions ?? []).filter((q) => q.answer === null);
   if (open.length) return `answers to ${open.map((q) => q.id).join(", ")}`;
+  if (s.status === "waiting-delivery") return "delivery of the change";
+  if (s.status === "waiting-merge") return `the merge of ${s.pr}`;
   if (s.stage === "ship" && s.status !== "done" && s.decision && (s.decision.rules !== "PASS" || s.decision.mode !== "auto")) return "your merge";
   return null;
 }
@@ -837,12 +964,19 @@ export function handoff(id, cwd) {
   const open = (s.questions ?? []).filter((q) => q.answer === null);
   let needs = "nothing";
   let next = `/factory-resume ${id}`;
+  let delivery = null;
   if (s.status === "done") (needs = "nothing"), (next = null);
   else if (s.status === "rejected" || s.status === "failed") (needs = "nothing"), (next = null);
   else if (s.status === "waiting-approval") (needs = "approval"), (next = `/factory-approve ${id}`);
   else if (s.status === "budget-stop") needs = "budget";
   else if (open.length) needs = "answers";
-  else if (waitingOn(s) === "your merge") needs = "merge";
+  else if (s.status === "waiting-delivery") {
+    needs = "delivery";
+    const f = path.join(workDir(id, cwd), "delivery.json");
+    delivery = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null;
+  } else if (s.status === "waiting-merge") (needs = "merge"), (next = null);
+  // Delivered and waiting on the human, with nothing asked: watch the delivery, don't resume.
+  else if (waitingOn(s) === "your merge") (needs = "review"), (next = null);
   return {
     id,
     title: s.title,
@@ -853,6 +987,8 @@ export function handoff(id, cwd) {
     needs,
     questions: open.map((q) => ({ id: q.id, question: q.question, choices: q.choices ?? [] })),
     pr: s.pr ?? null,
+    delivery,
+    merge: s.status === "waiting-merge" ? s.mergeApproved : null,
     waitingOn: waitingOn(s),
     next,
   };
@@ -879,7 +1015,7 @@ export function formatStatus(s, { brief = false } = {}) {
 const BOARD_FILES = /\.(md|json|log)$/;
 
 export function writeBoard(cwd) {
-  const fdir = factoryDir(cwd);
+  const fdir = stateDir(cwd);
   if (!fs.existsSync(path.join(fdir, "work"))) return;
   const items = listItems(cwd).map((s) => {
     const dir = workDir(s.id, cwd);
@@ -919,7 +1055,7 @@ const MIME = {
 };
 
 export function boardServer(cwd) {
-  const fdir = factoryDir(cwd);
+  const fdir = stateDir(cwd);
   return http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
     const send = (code, type, body) => {
@@ -957,7 +1093,7 @@ const BLOCKED = [
   [/\bgit\s+checkout\s+--\s+\./, "discard all changes"],
   [/\bgit\s+restore\s+(--staged\s+)?\.(\s|$)/, "discard all changes"],
   [/\brm\s+-rf?\s+(\/|~|\.git)(\s|$|\/)/, "dangerous rm"],
-  [/\bgh\s+pr\s+merge\b/, "merging outside the engine (use `merge`, which checks the merge policy)"],
+  [/\bgh\s+pr\s+merge\b/, "merging a PR the engine hasn't cleared (`merge <id>` checks the merge policy first)"],
 ];
 
 // The separate commands in a shell line, without heredoc bodies, so a flag on one command (`gh api -f`)
@@ -981,8 +1117,14 @@ export function commandSegments(command) {
     .filter(Boolean);
 }
 
-export function guard(command) {
-  for (const seg of commandSegments(command)) for (const [re, why] of BLOCKED) if (re.test(seg)) return { blocked: true, why };
+export function guard(command, { approvedMerges: cleared = [] } = {}) {
+  for (const seg of commandSegments(command)) {
+    if (/\bgh\s+pr\s+merge\b/.test(seg)) {
+      const target = seg.match(/\bgh\s+pr\s+merge\s+(\S+)/)?.[1];
+      if (target && cleared.some((c) => c === target || target.endsWith(`/pull/${c}`))) continue;
+    }
+    for (const [re, why] of BLOCKED) if (re.test(seg)) return { blocked: true, why };
+  }
   return { blocked: false };
 }
 
@@ -1052,12 +1194,25 @@ async function main(argv) {
       return out(raise(rest[0], rest[1], rest.slice(2).join(" ")));
     case "gate":
       return out(gate(rest[0], { sync: !!flags.sync }));
+    case "deliver":
+      return out(deliver(rest[0]));
+    case "delivered":
     case "pr":
-      return out(setPr(rest[0], rest[1]));
+      return out(delivered(rest[0], rest.slice(1).join(" ")));
+    case "merged":
+      return out(merged(rest[0]));
+    case "migrate-state": {
+      const r = migrateState();
+      console.log(r.message);
+      return 0;
+    }
+    case "path":
+      console.log(rest[0] ? workDir(rest[0]) : stateDir());
+      return 0;
     case "decide":
       return out(decide(rest[0]));
     case "merge":
-      return out(await merge(rest[0], { human: !!flags.human }));
+      return out(merge(rest[0], { human: !!flags.human }));
     case "reject":
       return out(reject(rest[0], rest.slice(1).join(" ")));
     case "done":
@@ -1071,7 +1226,7 @@ async function main(argv) {
       return new Promise(() => {});
     }
     case "guard": {
-      const g = guard(args.join(" "));
+      const g = guard(args.join(" "), { approvedMerges: approvedMerges() });
       if (g.blocked) {
         console.error(`Blocked by factory guardrails: ${g.why}. Ask the user to run it themselves if it's really needed.`);
         return 2;
@@ -1083,7 +1238,7 @@ async function main(argv) {
       return 0;
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|pr|decide|merge|reject|done|fail|board|guard|telemetry> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry> ...",
       );
       return 1;
   }

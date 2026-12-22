@@ -54,7 +54,8 @@ Add this section to the project's `AGENTS.md` (or `CLAUDE.md`, whichever it uses
 ## Software factory
 
 This project uses gvs-factory-v2. Its profile is `.factory/`: standards in `.factory/knowledge/`,
-settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`, work items in `.factory/work/`.
+settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`. Work items live in the factory's own
+state directory (`.factory/state/` unless the harness sets `FACTORY_STATE_DIR`), never in git.
 Change standards and settings only through `/factory-update`. The factory's engine is
 `node <plugin-root>/scripts/factory.mjs`; its board is `node <plugin-root>/scripts/factory.mjs board`.
 Whatever runs the factory (this agent, a script, CI) follows `<plugin-root>/HARNESS.md`: what the
