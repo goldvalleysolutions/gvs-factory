@@ -1,9 +1,12 @@
 {
-  "name": "gvs-factory-v2",
+  "name": "gvs-factory",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test plugins/factory/tests/*.test.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0"
 }

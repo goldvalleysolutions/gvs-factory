@@ -1,64 +1,67 @@
-# Adopting the software factory
+# Adopting the software factory in a Gold Valley repo
 
-This file is the entry point for other Gold Valley repos. **Do not copy** process, templates, or standards into those repos. Point here. Future factory updates happen in `gvs-factory`; consuming `AGENTS.md` files stay as pointers.
+This is the entry point for other Gold Valley repos. The factory is the `factory` plugin in this repo. Gold Valley's shared standards are in `standards/`, and each project imports the ones it follows.
 
-## Install the skills
+## If your AGENTS.md still says "pin gvs-factory `main`"
 
-Install the factory as a plugin so the seven `gvs-*` skills are available: `/plugin marketplace add goldvalleysolutions/gvs-factory`, then `/plugin install gvs@gvs-factory-v1`. The plugin carries the process and standards the skills read. The pinning rule below still decides which version of the process a task follows.
+That was v1, the seven `gvs-*` skills. It's retired; the last version is tag `v1-final`. Move the repo over:
 
-## Pin factory `main` for one task
+1. Install the plugin (below) and run `/factory-initialize` in the repo.
+2. Replace the old "Software factory" section of `AGENTS.md` with the snippet at the end of this file.
+3. Commit `.factory/` and the `AGENTS.md` change to `test`, through a pull request as usual.
 
-At the start of a task, pin goldvalleysolutions/gvs-factory `main` once for **both** the software-factory process and the shared standards (architecture, packaging, brand and style). Resolve `main` once:
+## Install
 
-```
-git ls-remote https://github.com/goldvalleysolutions/gvs-factory.git refs/heads/main
-```
+Once per machine:
 
-Record the SHA. `git ls-remote` returns a foreign SHA, not an object in the consuming repo, so `git show <sha>:...` will not work there and is not required. Read factory docs at immutable GitHub URLs for that SHA (or an authenticated remote file tool). Do not clone factory into the consumer and do not copy standards. Example URLs (replace `<sha>` with the recorded SHA):
-
-```
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/docs/adopt.md
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/docs/process.md
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/standards/definition-of-done.md
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/standards/bot-architecture.md
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/standards/readme-template.md
-https://github.com/goldvalleysolutions/gvs-factory/blob/<sha>/standards/brand-and-style.md
+```bash
+claude plugin marketplace add goldvalleysolutions/gvs-factory
+claude plugin install factory@gvs-factory
 ```
 
-Do not move to a newer `main` mid-task. The next task resolves `main` again and gets the latest automatically. Do not add a repo-level standards pin, deviations file, or version pin beyond factory `main` at task start.
+If v1 is installed, remove it first: `claude plugin uninstall gvs@gvs-factory-v1`.
 
-If `gvs-factory` is missing, private, or unreadable at that SHA, **FAIL explicitly**. Do not skip the brief and lane, the Full-lane plan, local verification, the two-pass `gvs-review`, evals for plugin or agent-behavior changes, or the 3-round cap.
+## Set up the repo
 
-There is no auto-updater, service, or worktree product.
+Run `/factory-initialize` and answer its form. Gold Valley defaults:
 
-## What to follow (read at the pinned SHA)
+- **Base branch:** `test`. Work items build off `test`, and their pull requests target it; only the human merges `test` into `main` (GV-001). Set `pipeline.base_branch: test` in `.factory/config.yaml`.
+- **Merging:** `advise`. The factory checks everything and asks; nothing merges without a yes.
+- **Shared standards:** list the ones the repo follows, so initialize imports them into `.factory/knowledge/shared/` with the commit they came from:
 
-Software Factory v2 is defined in `docs/process.md`. In short:
+```yaml
+shared_standards:
+  - repo: goldvalleysolutions/gvs-factory
+    ref: main
+    paths:
+      - standards/definition-of-done.md     # every repo
+      - standards/ci-minutes.md             # every repo
+      - standards/bot-architecture.md       # bots and Core
+      - standards/readme-template.md        # bots and Core
+      - standards/brand-and-style.md        # site, blog, diagrams, anything with the brand
+```
 
-1. **Standards.** Follow the repo's own living `docs/*-standards.md` files (bootstrapped with `gvs-init`), plus the shared standards when the task touches bots, brand, diagrams, or site/blog copy: `standards/bot-architecture.md`, `standards/readme-template.md`, `standards/brand-and-style.md`.
-2. **Brief and lane.** `gvs-brief` writes the brief with acceptance criteria and assigns the Fast or Full lane. A Full-lane brief needs the human's approval.
-3. **Plan (Full lane).** `gvs-plan` breaks the work into thin end-to-end slices against the repo's standards.
-4. **Build.** `gvs-build` builds on a branch off `test` and opens a pull request into `test`.
-5. **Local verification** on the exact head: `scripts/verify-local.sh`. gitleaks and Semgrep must run and pass.
-6. **Review.** Independent two-pass `gvs-review` (four specialist lenses, then Arbiter triage), posted as a GitHub PR comment. At most 3 review rounds, then the human. Agents must not start round 4.
-7. **Evals.** Bounded `gvs-eval` for plugin or agent-behavior changes.
-8. **Ship.** `gvs-ship` squash-merges into `test`, writes the human-test checklist, enforces the WIP cap, and logs the run.
-9. Only the human merges `test` into `main`.
+`/factory-reinitialize` refreshes them when the standards change, and shows you what changed before anything is replaced.
 
-Full text: the GitHub blob URLs above for `docs/process.md`, `standards/definition-of-done.md`, and the shared standards files at the pinned SHA.
+- **Gate commands:** the repo's own checks, which `standards/ci-minutes.md` asks you to run locally. For a bot, that's typically `make lint`, `make test`, `make audit`, `make secrets`, `make smoke` and the Playwright suite as `commands.e2e`. The gate runs them on the exact commit and writes the table that the pull request carries. `scripts/verify-local.sh` is still here for work done outside the factory.
 
-In v2 the Arbiter is Pass 2 of every `gvs-review`: it keeps real defects and dismisses nitpicks, with a strict bar for dismissing architecture, UX pattern, and security findings. Do not add extra review machinery.
+## Day to day
 
-Keep project-specific security instructions and check commands in the consuming repo.
+`/factory-help` gives the short version. In brief:
+- `/factory-card <request>` takes one request to a pull request into `test`.
+- You approve the spec and estimate.
+- The factory builds, gates, tests and reviews, then asks you to merge.
+- You try it on `test`, and merge `test` into `main` when it's ready to publish.
 
 ## Snippet for a consuming `AGENTS.md`
 
-```
+```markdown
 ## Software factory
 
-Do not copy factory process or shared standards into this repo.
-At task start, pin goldvalleysolutions/gvs-factory `main`
-(https://github.com/goldvalleysolutions/gvs-factory/blob/main/docs/adopt.md)
-for process and shared standards.
-If factory source is missing or unreadable, FAIL. Do not skip factory gates.
+This repo uses the gvs-factory plugin (`factory@gvs-factory`). Its profile is `.factory/`:
+- standards in `.factory/knowledge/`, with Gold Valley's shared standards in `.factory/knowledge/shared/`;
+- settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`.
+
+Change standards and settings only through `/factory-update`. Pull requests target `test`; only the
+human merges `test` into `main`. Start with `/factory-help`.
 ```

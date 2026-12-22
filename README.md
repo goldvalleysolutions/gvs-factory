@@ -1,4 +1,4 @@
-# gvs-factory-v2
+# gvs-factory
 
 A software factory for coding agents. Give it a request (plain text, or a ticket from Trello, GitHub Issues, Jira, Linear or an Obsidian board) and it takes the request to a reviewed pull request:
 
@@ -9,7 +9,7 @@ A software factory for coding agents. Give it a request (plain text, or a ticket
 
 You approve the spec once and answer the merge question. Everything in between runs on its own.
 
-**Version 0.3.0.** Built for Claude Code. Cursor, Grok Build and GrokBot use the same files through [`INSTALL.md`](INSTALL.md).
+**Version 1.0.0.** Built for Claude Code. Cursor, Grok Build and GrokBot use the same files through [`INSTALL.md`](INSTALL.md).
 
 ## What you need
 
@@ -25,18 +25,18 @@ You approve the spec once and answer the merge question. Everything in between r
 In a terminal:
 
 ```bash
-claude plugin marketplace add goldvalleysolutions/gvs-factory-v2
-claude plugin install factory@gvs-factory-v2
-claude plugin list        # shows factory@gvs-factory-v2, enabled
+claude plugin marketplace add goldvalleysolutions/gvs-factory
+claude plugin install factory@gvs-factory
+claude plugin list        # shows factory@gvs-factory, enabled
 ```
 
-Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory-v2` and `/plugin install factory@gvs-factory-v2`. Restart Claude Code afterwards.
+Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory` and `/plugin install factory@gvs-factory`. Restart Claude Code afterwards.
 
 **On another agent** (Cursor, Grok Build, GrokBot), open your project and paste:
 
 ```text
 Install the GVS software factory in this project by following INSTALL.md in
-https://github.com/goldvalleysolutions/gvs-factory-v2
+https://github.com/goldvalleysolutions/gvs-factory
 ```
 
 ## 2. Set up a project (once per project)
@@ -100,6 +100,7 @@ It works through every ready ticket, each in a fresh context. Questions, approva
 
 | Command | What it does |
 | --- | --- |
+| `/factory-help` | A short overview, from install to everyday work, and which step you're at |
 | `/factory` | What the factory can do here, and which command to use |
 | `/factory-initialize` | Set up the project (once) |
 | `/factory-card <request>` | One request, from intake to PR |
@@ -119,25 +120,32 @@ It works through every ready ticket, each in a fresh context. Questions, approva
 
 ## Merging, budgets and safety
 
-- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default, security, payments, data and infra changes, and edits to dependencies, CI or migrations, always come to you.
+- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default these always come to you:
+  - security, payments, data and infrastructure changes;
+  - messages to real people, writing production data, making anything public, product decisions such as prices or public copy, and safety-critical logic;
+  - edits to dependencies, CI or migrations;
+  - changes over 400 lines outside tests;
+  - anything a test couldn't check.
 - **Budgets:** each spec carries an estimate. The factory warns at 100% of it and stops at 150%.
+- **Quality floor:** the gate fails a branch that gets to green by lowering the bar: new suppression comments, skipped tests, empty catch blocks, deleted tests or removed assertions. Genuine exceptions go in `.factory/knowledge/exceptions.md`, with an owner and an expiry date.
+- **Work in progress:** `/factory-run` starts nothing new while two items are waiting on you (`pipeline.wip_limit`).
 - **Safety:** in Claude Code, a hook blocks force pushes, pushes to the main branch, `reset --hard`, other destructive git commands, and merges the factory hasn't cleared.
 - **Scope:** one request is one work item and one PR. Anything left open is listed as notes; the factory never starts follow-up work on its own.
 
 ## Updating
 
 ```bash
-claude plugin marketplace update gvs-factory-v2
-claude plugin update factory@gvs-factory-v2
+claude plugin marketplace update gvs-factory
+claude plugin update factory@gvs-factory
 ```
 
 Restart Claude Code afterwards. Your project's `.factory/` is kept as it is. To pick up new defaults or rules, run `/factory-update`.
 
-**Coming from 0.2.x**, which kept work items in `.factory/work/` in git? Ask your agent to run the engine's `migrate-state` command once in the project, and follow what it prints.
+**Coming from v1** (the `gvs` plugin with `gvs-brief`, `gvs-build` and the rest)? Uninstall it with `claude plugin uninstall gvs@gvs-factory-v1`, install as above, and run `/factory-initialize` in each project. Gold Valley repos: see [`docs/adopt.md`](docs/adopt.md).
 
 ## Uninstalling
 
-Run `claude plugin uninstall factory@gvs-factory-v2`. Delete `.factory/` from a project if you no longer want its standards and records.
+Run `claude plugin uninstall factory@gvs-factory`. Delete `.factory/` from a project if you no longer want its standards and records.
 
 ## Troubleshooting
 
@@ -189,8 +197,11 @@ The factory decides the work. Whatever runs it (the harness) provides the tools 
 | `.claude-plugin/marketplace.json` | Marketplace manifest |
 | `plugins/factory/` | The plugin: skills, agents, hooks, engine, templates |
 | `plugins/factory/HARNESS.md` | The harness contract |
-| `plugins/factory/references/` | Pipeline, stage guides, intake sources, audit report format |
+| `plugins/factory/references/` | Pipeline, stage guides, definition of done, intake sources, audit report format |
 | `INSTALL.md` | Install steps for agents, including hosts without plugins |
+| `standards/` | Gold Valley's shared standards (bot architecture, brand and style, CI minutes, README template, definition-of-done additions), imported by Gold Valley projects |
+| `scripts/verify-local.sh` | Gold Valley's local verification script, for repos that follow the CI-minutes standard |
+| `docs/adopt.md` | How a Gold Valley repo adopts the factory and its shared standards |
 
 ## Develop
 
@@ -199,4 +210,8 @@ npm test                         # engine and consistency tests
 claude plugin validate .         # manifest checks
 ```
 
-See `AGENTS.md` for conventions when changing the factory. Evaluations live in the private `gvs-factory-evals` repo.
+See `AGENTS.md` for conventions when changing the factory. Evaluations, with hidden tests, are kept in a separate repository so the factory never sees them.
+
+## License
+
+Apache 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

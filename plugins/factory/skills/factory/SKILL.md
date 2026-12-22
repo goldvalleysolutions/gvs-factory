@@ -15,6 +15,7 @@ disable-model-invocation: true
 
 | Command | Use it to |
 | --- | --- |
+| `/factory-help` | a short overview, from install to everyday work |
 | `/factory-card <id or text>` | take one request from intake to PR |
 | `/factory-run` | work through every ready card on the board |
 | `/factory-status [id]` | see where things stand |

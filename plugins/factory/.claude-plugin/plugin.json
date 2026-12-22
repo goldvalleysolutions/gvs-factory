@@ -1,10 +1,17 @@
 {
   "name": "factory",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "A portable software factory: intake, readiness, spec, build, test, review and ship, with on-demand audits. Works in Claude Code, Grok Build, GrokBot and Cursor.",
-  "author": { "name": "Gold Valley Solutions" },
-  "homepage": "https://github.com/goldvalleysolutions/gvs-factory-v2",
-  "repository": "https://github.com/goldvalleysolutions/gvs-factory-v2",
-  "license": "UNLICENSED",
-  "keywords": ["software-factory", "agentic-coding", "spec-driven", "audits"]
+  "author": {
+    "name": "Gold Valley Solutions"
+  },
+  "homepage": "https://github.com/goldvalleysolutions/gvs-factory",
+  "repository": "https://github.com/goldvalleysolutions/gvs-factory",
+  "license": "Apache-2.0",
+  "keywords": [
+    "software-factory",
+    "agentic-coding",
+    "spec-driven",
+    "audits"
+  ]
 }

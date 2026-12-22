@@ -36,7 +36,7 @@ The factory knows no project names. Each project sets these in its `AGENTS.md` o
 
 `VERIFY_COMPOSE_TEST` and `VERIFY_E2E_CMD` get `COMPOSE_PROJECT_NAME` and `COMPOSE_FILE` in their environment, so plain `docker compose ...` calls inside them hit the script's stack. A repo can commit these settings in `.verify-local.env` (`KEY=VALUE` lines; only `VERIFY_*` and `SEMGREP_CONFIG` are read, the file is never sourced, and the environment wins).
 
-`scripts/verify-local.sh` runs these and prints the block below. Paste it into the pull request description.
+`scripts/verify-local.sh` runs these and prints the block below. Paste it into the pull request description. For work done through the factory, list the same checks as the gate's `commands` in `.factory/config.yaml`: the gate runs them on the exact commit, and its report is the block.
 
 ### Block format
 

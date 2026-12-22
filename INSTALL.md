@@ -1,10 +1,10 @@
-# Install gvs-factory-v2
+# Install gvs-factory
 
 Paste this into your coding agent (Claude Code, Cursor, Grok Build or GrokBot), opened in the project you want the factory to work on:
 
 ```text
 Install the GVS software factory in this project by following INSTALL.md in
-https://github.com/goldvalleysolutions/gvs-factory-v2
+https://github.com/goldvalleysolutions/gvs-factory
 ```
 
 Everything below is for the installing agent.
@@ -12,8 +12,6 @@ Everything below is for the installing agent.
 ---
 
 You are installing a software factory into the user's project. Install the plugin, set the project up through `/factory-initialize` (which asks the user how work will reach the factory), verify, and hand over. Work in the project root. Don't change application code.
-
-The repository is private. Read it with the user's GitHub access (`gh api repos/goldvalleysolutions/gvs-factory-v2/contents/<path>` or a clone); if that fails, stop and tell the user they need access to the repo.
 
 ## 0. Check
 
@@ -29,9 +27,9 @@ Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and Git
 
 Use the host's plugin system where it has one, else keep a copy outside the project:
 
-- **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory-v2`, then `/plugin install factory@gvs-factory-v2`.
+- **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory`, then `/plugin install factory@gvs-factory`.
 - **Cursor:** the plugin ships a `.cursor-plugin/plugin.json`. Install it from the repo through Cursor's plugin support where available.
-- **Grok Build, GrokBot, or any host without plugins:** clone the repo to `~/.gvs-factory-v2` (outside the project), and add the section in step 3 to the project's `AGENTS.md` so the host finds the skills.
+- **Grok Build, GrokBot, or any host without plugins:** clone the repo to `~/.gvs-factory` (outside the project), and add the section in step 3 to the project's `AGENTS.md` so the host finds the skills.
 
 The plugin root is the `plugins/factory/` folder of the installed copy.
 
@@ -53,7 +51,7 @@ Add this section to the project's `AGENTS.md` (or `CLAUDE.md`, whichever it uses
 ```markdown
 ## Software factory
 
-This project uses gvs-factory-v2. Its profile is `.factory/`: standards in `.factory/knowledge/`,
+This project uses gvs-factory. Its profile is `.factory/`: standards in `.factory/knowledge/`,
 settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`. Work items live in the factory's own
 state directory (`.factory/state/` unless the harness sets `FACTORY_STATE_DIR`), never in git.
 Change standards and settings only through `/factory-update`. The factory's engine is
@@ -71,6 +69,7 @@ Stay on the user's current branch. Commit `.factory/` and the `AGENTS.md` change
 Then tell the user, in a few lines:
 
 - How to start: `/factory-card <request>` for manual intake, or mark a small ticket ready and run `/factory-run`.
+- `/factory-help` gives the short overview any time.
 - `/factory-board` shows every item moving through the stages.
 - They approve each spec and estimate before anything is built; merging follows the mode they picked.
 - To keep runs small on a subscription plan, start with one item at a time.
