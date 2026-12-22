@@ -26,6 +26,8 @@ What each pass looks for:
 | infra | CI, deploy and hosting changes, secrets in config |
 | skeptic | the strongest case that this change is wrong |
 
+Every pass also covers the reviewer's items in `../definition-of-done.md`. Read the tests before the code and check they'd fail without the change.
+
 Each finding gets a severity: critical, high, medium, low.
 
 ## The nitpick filter

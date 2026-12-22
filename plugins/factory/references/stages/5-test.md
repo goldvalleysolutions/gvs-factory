@@ -13,11 +13,14 @@ The tester:
    - `pass`;
    - `fail`: an `AC` or `regression` row that fails, or an `edge` row whose failure is critical or high (data loss, a security hole, a broken main path);
    - `pre-existing`: a `regression` or `edge` row that also fails on the base branch. Check it there before writing `fail`;
-   - `open`: an `edge` row that fails in a medium or low way (cosmetic, an unlikely input). Note the severity.
+   - `open`: an `edge` row that fails in a medium or low way (cosmetic, an unlikely input). Note the severity;
+   - `blocked`: the row can't be tested because the test itself or its fixture (data, environment, a mock) is broken, and one fix didn't help. Name the cause.
+
+   Before writing `fail`, decide the cause. Only a wrong product is `fail`. A wrong assertion, a flaky wait or broken test data is the tester's own to fix: fix it once and rerun. So a test problem never sends work back to build.
 5. Writes `work/<id>/test-results.md`: one table row per test-plan ID with the result in the Result column, and evidence.
 6. Replies with one line: `TESTS: <passed>/<total>`.
 
-Only `fail` rows go back to build (`stage <id> build`), which starts a rework round scoped to them. `pre-existing` and `open` rows go in the explainer under **Left open** and in `work/backlog.md`. When the tester added tests, commit them and run `gate <id>` before moving on.
+Only `fail` rows go back to build (`stage <id> build`), which starts a rework round scoped to them. `pre-existing`, `open` and `blocked` rows go in the explainer under **Left open**, and `pre-existing` and `open` also in `work/backlog.md`. A `blocked` row sends the merge to the human, since a criterion went untested. When the tester added tests, commit them and run `gate <id>` before moving on.
 
 **Done when** every test-plan row has a result and evidence. Then `stage <id> review`; the engine refuses it while any row says fail.
 

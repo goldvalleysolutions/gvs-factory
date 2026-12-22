@@ -10,8 +10,10 @@ mode: advise
 auto_merge_max_tier: 1      # tier 0 and 1 only
 merge_method: squash        # squash | merge | rebase
 
-# Any of these surfaces, recorded at intake, sends the PR to you.
-escalate_surfaces: [security, payments, data, infra]
+# Any of these surfaces, recorded at intake, sends the PR to you. See references/stages/1-intake.md for what each covers:
+# messaging is messages to real people or providers, public is making anything public, product-decision is prices,
+# limits or public copy the request didn't settle.
+escalate_surfaces: [security, payments, data, infra, messaging, production-data, public, product-decision, safety]
 
 # Any changed file matching these sends the PR to you.
 escalate_paths:
@@ -35,3 +37,4 @@ escalate_paths:
   - ".env*"
 
 escalate_over_estimate: true  # spend past the approved estimate sends the PR to you
+escalate_over_lines: 400      # a change this many lines or more outside tests and lockfiles comes to you (0 turns it off)

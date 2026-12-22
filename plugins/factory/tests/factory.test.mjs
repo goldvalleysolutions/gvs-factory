@@ -284,6 +284,99 @@ test("decide escalates by policy and passes a clean low-tier item", () => {
   assert.match(fs.readFileSync(path.join(clean, ".factory/state/work/c1/policy-check.md"), "utf8"), /^RULES: PASS/);
 });
 
+test("the gate fails a branch that lowers the quality floor, unless the base branch allows it", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, "tests/a.test.js", "test('a', () => {\n  expect(1).toBe(1);\n  expect(2).toBe(2);\n});\n");
+  commitAll(cwd, "tests");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  const floor = () => f.floorFindings(cwd, "main").map((x) => x.rule);
+
+  write(cwd, "notes.md", "Never use `it.skip(` or `// @ts-ignore` to get green.\n");
+  write(cwd, "app.js", "export const a = 5;\n");
+  commitAll(cwd, "prose and a clean change");
+  assert.deepEqual(floor(), []);
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+
+  write(cwd, "app.js", "// @ts-ignore\nexport const a = 5;\ntry { go(); } catch (e) {}\n");
+  commitAll(cwd, "suppress");
+  assert.deepEqual(floor(), ["suppression", "empty-catch"]);
+  const g = f.gate("c1", {}, cwd);
+  assert.equal(g.code, f.EXIT.gate);
+  assert.match(g.message, /quality floor/);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8"), /suppression: app\.js:1/);
+
+  write(cwd, "app.js", "export const a = 5;\n");
+  write(cwd, "tests/a.test.js", "test.skip('a', () => {\n  expect(1).toBe(1);\n});\n");
+  commitAll(cwd, "skip and drop an assertion");
+  assert.deepEqual(floor().sort(), ["assertions-removed", "skipped-test"]);
+
+  sh(cwd, "rm", "-q", "tests/a.test.js");
+  commitAll(cwd, "delete the test");
+  assert.deepEqual(floor(), ["deleted-test"]);
+
+  // An exception on the base branch, with an owner and a future expiry, allows a case; an expired one doesn't.
+  sh(cwd, "checkout", "-q", "main", "--", "tests/a.test.js");
+  write(cwd, "app.js", "// @ts-ignore\nexport const a = 5;\n");
+  commitAll(cwd, "back to one suppression");
+  assert.deepEqual(floor(), ["suppression"]);
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/knowledge/exceptions.md", "| Rule | Path | Reason | Owner | Expires |\n| --- | --- | --- | --- | --- |\n| suppression | app.js | vendor typing gap | mike | 2999-01-01 |\n| * | legacy/** | old code | mike | 2000-01-01 |\n");
+  commitAll(cwd, "exception");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  assert.deepEqual(floor(), []);
+  write(cwd, "legacy/x.js", "// eslint-disable-next-line\nx();\n");
+  commitAll(cwd, "legacy");
+  assert.deepEqual(floor(), ["suppression"], "an expired exception allows nothing");
+});
+
+test("decide escalates large changes and untestable rows; tests and lockfiles don't count toward size", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\nescalate_over_lines: 5\n");
+  commitAll(cwd, "policy");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  write(cwd, "app.js", "export const a = 5;\n");
+  write(cwd, "tests/app.test.js", Array.from({ length: 40 }, (_, i) => `test('${i}', () => expect(${i}).toBe(${i}));`).join("\n") + "\n");
+  write(cwd, "package-lock.json", JSON.stringify({ x: Array.from({ length: 40 }, (_, i) => i) }, null, 1));
+  commitAll(cwd, "small change, big tests");
+  assert.equal(f.changedLines(cwd, "main"), 2);
+  f.gate("c1", { sync: true }, cwd);
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  assert.equal(f.decide("c1", cwd).state.decision.rules, "PASS");
+
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n| T2 | blocked |\n");
+  assert.match(f.decide("c1", cwd).state.decision.reasons.join(" "), /blocked test rows/);
+
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  write(cwd, "app.js", Array.from({ length: 10 }, (_, i) => `export const a${i} = ${i};`).join("\n") + "\n");
+  commitAll(cwd, "bigger");
+  f.gate("c1", { sync: true }, cwd);
+  assert.match(f.decide("c1", cwd).state.decision.reasons.join(" "), /changes 11 lines outside tests and lockfiles \(over 5\)/);
+  assert.ok(f.ESCALATE_SURFACES.includes("messaging") && f.readPolicy(tmp()).escalate_surfaces.includes("public"));
+});
+
+test("wip counts items waiting on the human, and /factory-run stops at the limit", () => {
+  const cwd = repo();
+  f.newItem("w1", "one", {}, cwd);
+  f.ask("w1", "Which list?", {}, cwd);
+  assert.equal(f.wip(cwd).full, false);
+  f.newItem("w2", "two", {}, cwd);
+  f.ask("w2", "Which board?", {}, cwd);
+  f.newItem("w3", "three", {}, cwd);
+  const w = f.wip(cwd);
+  assert.deepEqual(w.waiting.map((x) => x.id), ["w1", "w2"]);
+  assert.equal(w.full, true);
+  assert.equal(spawnSync("node", [CLI, "wip"], { cwd }).status, f.EXIT.waiting);
+  write(cwd, ".factory/config.yaml", fs.readFileSync(path.join(cwd, ".factory/config.yaml"), "utf8").replace("pipeline:\n", "pipeline:\n  wip_limit: 0\n"));
+  assert.equal(f.wip(cwd).full, false);
+});
+
 // An item at ship with a synced gate, clean results and review.
 function shipped(cwd, id) {
   toBuild(cwd, id);

@@ -47,6 +47,15 @@ Detect repos: one git repo here, or several child repos (multi-repo workspace). 
 
 Dispatch the `steward` agent once per repo, in parallel when the host allows. It writes the knowledge files and returns questions.
 
+**Shared standards.** If `config.yaml` `shared_standards` lists sources, or the project's `AGENTS.md` or `CLAUDE.md` points to standards kept in another repo, import them before the steward runs, so it doesn't re-derive them:
+
+1. Record each source in `shared_standards` (repo, ref, paths).
+2. Resolve the ref to a commit: `git ls-remote <repo-url> <ref>`.
+3. Fetch each path at that commit, with the host's tools (`gh api repos/<repo>/contents/<path>?ref=<commit>`, a raw URL, or a shallow clone outside the project).
+4. Write it to `.factory/knowledge/shared/<file name>`, unchanged, under a first line `<!-- shared: <repo> <path> @ <commit>. Change it at the source; /factory-reinitialize refreshes it. -->`.
+
+Tell the steward the shared rules exist. It doesn't copy them into the project's files or contradict them. Where the project really differs, it writes a project rule that says which shared rule it overrides, and asks the human to confirm. If a source can't be fetched, say so, and carry on without it.
+
 Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs these commands, so each must work non-interactively from a clean checkout and must not rewrite files (no `--fix`, no snapshot updates). Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about Figma and environments only if not found.
 
 ## 5. Executive summary
@@ -56,7 +65,7 @@ Show at most ten lines:
 - what the product is, in one sentence;
 - stack, one line;
 - repos and how they relate;
-- rule counts per area (`backend 11 · ui 10 · tests 4 · security 4`);
+- rule counts per area (`backend 11 · ui 10 · tests 4 · security 4`), and the shared standards imported, with their commit;
 - intake (manual, or which ticket system and what marks a ticket ready), merge mode;
 - what's configured (design, environments) and what isn't;
 - the number of questions.

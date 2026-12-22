@@ -14,6 +14,7 @@ For each knowledge file:
 4. Pull existing project docs (README, AGENTS.md, CLAUDE.md, .cursor/rules, style guides, ADRs) into the matching file and note the source.
 5. Write C4 context, container and component diagrams as Mermaid in `knowledge/architecture/`.
 6. Fill `stack.md` versions from manifests and `config.yaml` commands from scripts.
+7. Leave `knowledge/shared/` alone: those files are standards shared across projects, kept at their source. Don't copy their rules into the project's files. Where the code really differs from a shared rule, write a project rule that names the shared rule it overrides, and make it a question for the human.
 
 Return: files written, rule count per file, and the questions.
 

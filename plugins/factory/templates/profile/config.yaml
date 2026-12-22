@@ -1,4 +1,4 @@
-# gvs-factory-v2 project profile. Written by /factory-initialize; change it with /factory-update.
+# gvs-factory project profile. Written by /factory-initialize; change it with /factory-update.
 version: 1
 
 project:
@@ -49,10 +49,18 @@ pipeline:
   pr: true            # hand the change over for delivery at the end (the harness opens the PR); false keeps the branch local
   auto_approve_tier0: false   # true lets tier-0 items approve their own one-paragraph spec
   test_planner_min_tier: 2    # below this tier the spec author writes the test plan (saves a subagent)
+  wip_limit: 2        # /factory-run starts no new ticket while this many items wait on you (0: no limit)
   protected_paths:    # the gate fails a branch that changes these; change them on the base branch with /factory-update
     - .factory/config.yaml
     - .factory/merge-policy.yaml
     - .factory/knowledge/**
+
+# Standards shared across projects, kept in another repo. /factory-initialize copies each file into
+# knowledge/shared/ with the commit it came from; /factory-reinitialize refreshes them. For example:
+#   - repo: goldvalleysolutions/gvs-factory
+#     ref: main
+#     paths: [standards/bot-architecture.md, standards/definition-of-done.md]
+shared_standards: []
 
 models:               # model size per stage; each host maps sizes to its own models (see references/host-contract.md)
   intake: medium

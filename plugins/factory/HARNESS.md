@@ -130,6 +130,7 @@ Where you can't choose a model per agent, run everything on your default and say
   - a merge the policy won't make (the delivery then waits as `review`);
   - the round limit;
   - a decision that can't be undone.
+- **Don't pile up work for the human.** Before starting another ticket, run `wip`. Exit 10 means `pipeline.wip_limit` items already wait on the human: start nothing new until one moves.
 - **Waking the factory is your job.** Poll the channel, or subscribe to its events. When the human replies, record the answer and send the handoff's `next`. Without that, a question posted to a ticket waits until someone comes back.
 
 ## Exit codes

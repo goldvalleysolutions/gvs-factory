@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// gvs-factory-v2 engine. No dependencies; Node 20+.
+// gvs-factory engine. No dependencies; Node 20+.
 // Every stage skill and every host talks to the factory through this script, so
 // state, status, questions, budget, gates and telemetry look the same everywhere.
 // Moves are checked against evidence on disk and in git: an agent's word alone
@@ -17,7 +17,8 @@
 //   approve <id>                           approve the spec (and its budget)
 //   spend <id> <usd> [--minutes N]         add spend; warns at 100%, stops at 150% (exit 11)
 //   raise <id> <usd> <reason>              raise the budget estimate (recorded; the spec gets an amendment)
-//   gate <id> [--sync]                     run the project's checks from the base branch's config (exit 12 on fail)
+//   gate <id> [--sync]                     run the project's checks from the base branch's config, after the
+//                                          protected-path and quality-floor checks (exit 12 on fail)
 //   pr <id> <url>                          record the work item's pull request
 //   decide <id>                            check the merge policy mechanically; writes policy-check.md
 //   merge <id> [--human]                   merge the PR: in auto mode when policy, approver and a synced gate agree;
@@ -25,6 +26,7 @@
 //   reject <id> <reason>                   end a work item as rejected
 //   done <id> [--pr url]                   mark shipped/done
 //   fail <id> <reason>                     mark failed (exit 1)
+//   wip                                    items waiting on the human; exit 10 when /factory-run should start nothing new
 //   board [--port N]                       serve the dashboard on http://127.0.0.1:N (default 4870)
 //   guard <command-string>                 exit 2 if a shell command is blocked by the git guardrails
 //   telemetry <event-json>                 append one event to <state dir>/telemetry/events.jsonl
@@ -50,6 +52,8 @@ function isFactoryRecord(f, cwd) {
 }
 const DEFAULT_PROTECTED = [".factory/config.yaml", ".factory/merge-policy.yaml", ".factory/knowledge/**"];
 const COMMAND_ORDER = ["install", "lint", "typecheck", "test", "e2e", "build", "audit", "secrets"];
+// Surfaces that always come to the human, whatever the merge mode: intake records them per item.
+export const ESCALATE_SURFACES = ["security", "payments", "data", "infra", "messaging", "production-data", "public", "product-decision", "safety"];
 
 export class Refused extends Error {}
 const refuse = (msg) => {
@@ -213,9 +217,10 @@ export function readPolicy(cwd) {
     mode: "advise",
     auto_merge_max_tier: 1,
     merge_method: "squash",
-    escalate_surfaces: ["security", "payments", "data", "infra"],
+    escalate_surfaces: ESCALATE_SURFACES,
     escalate_paths: [],
     escalate_over_estimate: true,
+    escalate_over_lines: 400,
   };
   if (!fs.existsSync(file)) return defaults;
   return { ...defaults, ...parseYaml(fs.readFileSync(file, "utf8")) };
@@ -319,14 +324,15 @@ function list(v) {
     .filter((x) => x && x !== "none");
 }
 
-// Result values a test row can carry. Only `fail` sends work back; `pre-existing` (also broken on the
-// base branch) and `open` (a non-blocking edge-case failure) go to the delivery notes and the backlog.
-export const TEST_RESULTS = ["pass", "fail", "pre-existing", "open"];
+// Result values a test row can carry. Only `fail` (the product is wrong) sends work back. `pre-existing`
+// (also broken on the base branch) and `open` (a non-blocking edge-case failure) go to the delivery notes
+// and the backlog. `blocked` means the row couldn't be tested because the test or its fixture is broken and
+// one fix didn't help: it doesn't send work back, but the merge comes to the human.
+export const TEST_RESULTS = ["pass", "fail", "pre-existing", "open", "blocked"];
 
-function tableRows(file) {
-  if (!fs.existsSync(file)) return [];
-  return fs
-    .readFileSync(file, "utf8")
+function tableRows(file, text) {
+  if (text === undefined && !fs.existsSync(file)) return [];
+  return (text ?? fs.readFileSync(file, "utf8"))
     .split(/\r?\n/)
     .filter((l) => /^\|/.test(l) && !/^\|\s*-/.test(l))
     .map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
@@ -395,6 +401,88 @@ function globToRegex(glob) {
 
 export function matches(file, globs) {
   return (globs ?? []).some((g) => globToRegex(String(g)).test(file));
+}
+
+// ---- Quality floor -----------------------------------------------------------------
+// A branch must not reach green by lowering the bar. Only what the branch adds or removes counts:
+// new suppression comments, skipped or focused tests, empty catch blocks, deleted test files, and
+// assertions removed from test files that remain. The base branch's `.factory/knowledge/exceptions.md`
+// can allow a case (a row naming the rule and a path glob, with an owner and an optional expiry).
+
+export const TEST_FILE = /(^|\/)(tests?|__tests__|specs?|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$|Tests?\.(java|kt|cs)$/;
+const PROSE_FILE = /\.(md|mdx|txt|rst|adoc)$/i;
+const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|uv\.lock)$/;
+export const FLOOR_RULES = [
+  {
+    id: "suppression",
+    why: "new suppression comment",
+    re: /@ts-(ignore|nocheck|expect-error)|eslint-disable|istanbul ignore|c8 ignore|#\s*noqa|#\s*type:\s*ignore|pragma:\s*no cover|nosemgrep|gitleaks:allow|\/\/\s*nolint|@SuppressWarnings/,
+  },
+  {
+    id: "skipped-test",
+    why: "test skipped or focused",
+    re: /\b(it|test|describe|context)\.(skip|only|fixme)\s*\(|\b(xit|xdescribe|xtest)\s*\(|@pytest\.mark\.(skip|xfail)|@unittest\.skip|@Disabled\b|\bt\.Skip(Now|f)?\s*\(/,
+  },
+  { id: "empty-catch", why: "empty catch block", re: /catch\s*(\([^)]*\))?\s*\{\s*\}|except[^:\n]*:\s*pass\s*$/ },
+];
+const ASSERTION = /\bexpect\s*\(|\bassert\w*\s*[(.]|\.should\b|\bt\.(Error|Fatal)f?\s*\(/;
+
+function floorExceptions(cwd, ref) {
+  const r = git(cwd, "show", `${ref}:.factory/knowledge/exceptions.md`);
+  if (!r.ok) return [];
+  const today = new Date().toISOString().slice(0, 10);
+  return tableRows(null, r.out)
+    .filter((c) => c.length >= 4 && c[0] && !/^rule$/i.test(c[0]))
+    .map(([rule, glob, reason, owner, expires = ""]) => ({ rule: rule.toLowerCase(), glob: glob.replace(/`/g, ""), reason, owner, expires: expires.trim() }))
+    .filter((e) => e.owner && (!/^\d{4}-\d{2}-\d{2}$/.test(e.expires) || e.expires >= today));
+}
+
+// Findings for the branch against the base: [{ rule, file, line, text }].
+export function floorFindings(cwd, ref) {
+  const findings = [];
+  const deleted = git(cwd, "diff", "--name-only", "--diff-filter=D", `${ref}...HEAD`);
+  for (const f of deleted.ok ? deleted.out.split("\n").filter(Boolean) : [])
+    if (TEST_FILE.test(f) && !isFactoryRecord(f, cwd)) findings.push({ rule: "deleted-test", file: f, line: 0, text: "test file deleted" });
+  const d = git(cwd, "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", `${ref}...HEAD`);
+  if (!d.ok) return findings;
+  let file = null;
+  let line = 0;
+  const net = {};
+  for (const l of d.out.split("\n")) {
+    if (l.startsWith("+++ ")) {
+      file = l === "+++ /dev/null" ? null : l.slice(6);
+      continue;
+    }
+    if (l.startsWith("--- ") || l.startsWith("diff --git")) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
+    if (hunk) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (!file || isFactoryRecord(file, cwd) || PROSE_FILE.test(file) || LOCKFILE.test(file)) continue;
+    if (l.startsWith("+")) {
+      const text = l.slice(1);
+      for (const r of FLOOR_RULES) if (r.re.test(text)) findings.push({ rule: r.id, file, line, text: text.trim().slice(0, 120) });
+      if (TEST_FILE.test(file) && ASSERTION.test(text)) net[file] = (net[file] ?? 0) + 1;
+      line++;
+    } else if (l.startsWith("-") && TEST_FILE.test(file) && ASSERTION.test(l.slice(1))) net[file] = (net[file] ?? 0) - 1;
+  }
+  for (const [f, n] of Object.entries(net))
+    if (n < 0) findings.push({ rule: "assertions-removed", file: f, line: 0, text: `${-n} more assertion(s) removed than added` });
+  const allowed = floorExceptions(cwd, ref);
+  return findings.filter((x) => !allowed.some((e) => (e.rule === "*" || e.rule === x.rule) && matches(x.file, [e.glob || "**"])));
+}
+
+// Lines changed outside tests, lockfiles and the factory's records: the size a reviewer has to read.
+export function changedLines(cwd, ref) {
+  const r = git(cwd, "diff", "--numstat", `${ref}...HEAD`);
+  if (!r.ok) return 0;
+  return r.out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.split("\t"))
+    .filter(([a, , f]) => a !== "-" && f && !TEST_FILE.test(f) && !LOCKFILE.test(f) && !isFactoryRecord(f, cwd))
+    .reduce((n, [a, d]) => n + Number(a) + Number(d), 0);
 }
 
 // The gate's verdict still holds if nothing but work-item files changed since it ran.
@@ -708,7 +796,22 @@ export function gate(id, { sync = false } = {}, cwd) {
       rows.push(["protected paths", "fail", touched.join(", ")]);
       failure ??= { name: "protected paths", output: `The branch changes protected files:\n${touched.join("\n")}\nChange these through /factory-update on the base branch.` };
     } else rows.push(["protected paths", "pass", ""]);
-  } else rows.push(["protected paths", "not checked", "no git"]);
+    const floor = floorFindings(cwd, ref);
+    if (floor.length) {
+      rows.push(["quality floor", "fail", `${floor.length} finding(s)`]);
+      failure ??= {
+        name: "quality floor",
+        output: [
+          "The branch lowers the quality floor. Fix each of these without suppressing, skipping or deleting checks:",
+          ...floor.map((x) => `- ${x.rule}: ${x.file}${x.line ? `:${x.line}` : ""} ${x.text}`),
+          "If one is genuinely needed, ask the human: an exception goes in .factory/knowledge/exceptions.md on the base branch, through /factory-update.",
+        ].join("\n"),
+      };
+    } else rows.push(["quality floor", "pass", ""]);
+  } else {
+    rows.push(["protected paths", "not checked", "no git"]);
+    rows.push(["quality floor", "not checked", "no git"]);
+  }
 
   if (!failure) {
     for (const name of COMMAND_ORDER) {
@@ -773,11 +876,16 @@ export function decide(id, cwd) {
     const files = changedFiles(cwd, baseRef(cwd)).filter((f) => !isFactoryRecord(f, cwd));
     const hit = files.filter((f) => matches(f, p.escalate_paths));
     if (hit.length) reasons.push(`changes escalated paths: ${hit.slice(0, 8).join(", ")}${hit.length > 8 ? ` and ${hit.length - 8} more` : ""}`);
+    const limit = Number(p.escalate_over_lines);
+    const size = limit > 0 ? changedLines(cwd, baseRef(cwd)) : 0;
+    if (limit > 0 && size > limit) reasons.push(`changes ${size} lines outside tests and lockfiles (over ${limit})`);
   } else if ((p.escalate_paths ?? []).length) reasons.push("can't list the changed files without git, so escalated paths can't be ruled out");
   if (!s.gate?.synced || !gateHolds(s, cwd)) reasons.push("no passing gate after syncing with the base branch");
   const h = header(path.join(dir, "review.md"));
   if (Number(h.CRITICAL) || Number(h.HIGH)) reasons.push("open critical or high review findings");
-  if (testRows(path.join(dir, "test-results.md")).some((r) => r.includes("fail"))) reasons.push("failed test rows");
+  const rowsNow = testRows(path.join(dir, "test-results.md"));
+  if (rowsNow.some((r) => r.includes("fail"))) reasons.push("failed test rows");
+  if (rowsNow.some((r) => r.includes("blocked"))) reasons.push("blocked test rows: some criteria couldn't be tested");
   if (p.escalate_over_estimate && s.budget.spentUsd > s.budget.estimateUsd)
     reasons.push(`spend $${s.budget.spentUsd} is over the $${s.budget.estimateUsd} estimate`);
   const verdict = reasons.length ? "ESCALATE" : "PASS";
@@ -997,6 +1105,16 @@ export function handoff(id, cwd) {
   };
 }
 
+// Items waiting on the human (not on the harness). /factory-run starts no new ticket while this
+// reaches `pipeline.wip_limit` (default 2; 0 turns the cap off), so work doesn't pile up unreviewed.
+export function wip(cwd) {
+  const limit = Number(readConfig(cwd)?.pipeline?.wip_limit ?? 2);
+  const waiting = listItems(cwd)
+    .filter((s) => !["done", "rejected", "failed", "waiting-delivery", "waiting-merge"].includes(s.status) && waitingOn(s))
+    .map((s) => ({ id: s.id, title: s.title, waitingOn: waitingOn(s) }));
+  return { limit, waiting, full: limit > 0 && waiting.length >= limit };
+}
+
 export function formatStatus(s, { brief = false } = {}) {
   const b = s.budget;
   const wait = waitingOn(s);
@@ -1212,6 +1330,17 @@ async function main(argv) {
     case "path":
       console.log(rest[0] ? workDir(rest[0]) : stateDir());
       return 0;
+    case "wip": {
+      const w = wip();
+      if (flags.json) console.log(JSON.stringify(w, null, 2));
+      else
+        console.log(
+          w.waiting.length
+            ? `${w.waiting.length} item(s) waiting on you (limit ${w.limit || "off"}):\n${w.waiting.map((x) => `- ${x.id}: ${x.waitingOn}`).join("\n")}`
+            : "Nothing is waiting on you.",
+        );
+      return w.full ? EXIT.waiting : 0;
+    }
     case "decide":
       return out(decide(rest[0]));
     case "merge":
@@ -1241,7 +1370,7 @@ async function main(argv) {
       return 0;
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|migrate-state|path|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry> ...",
       );
       return 1;
   }
