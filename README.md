@@ -13,7 +13,6 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ## What you need
 
-- **Read access to this repository.** It's private, so git on your machine must be signed in to GitHub. Run `gh auth login` and choose HTTPS with git credentials, or use an SSH key on your GitHub account.
 - **git and Node 20 or later.**
 - **A project that is a git repository** with an `origin` remote.
 - **Optional:**
@@ -144,7 +143,6 @@ Run `claude plugin uninstall factory@gvs-factory-v2`. Delete `.factory/` from a 
 
 | Problem | Fix |
 | --- | --- |
-| `marketplace add` fails with `Permission denied (publickey)` or "not found" | Your machine can't read the private repo. Run `gh auth login`, or add with the HTTPS URL: `claude plugin marketplace add https://github.com/goldvalleysolutions/gvs-factory-v2.git` |
 | The first request's checks fail on code you didn't touch | The checks must pass on your main branch first. Fix the command with `/factory-update`, or fix the project |
 | "reads its commands from the base branch" | Commit and push `.factory/` to the main branch, then try again |
 | The board's port is taken | `/factory-board --port 4871` |
