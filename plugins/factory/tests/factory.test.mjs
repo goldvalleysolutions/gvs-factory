@@ -1,0 +1,642 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import * as f from "../scripts/factory.mjs";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "factory-"));
+const CLI = path.resolve(import.meta.dirname, "../scripts/factory.mjs");
+const sh = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const write = (cwd, file, text) => {
+  fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+  fs.writeFileSync(path.join(cwd, file), text);
+};
+
+// A git repo on main with a factory profile whose test check is `node check.mjs`, on a feature branch.
+function repo({ checks = "process.exit(0)" } = {}) {
+  const cwd = tmp();
+  sh(cwd, "init", "-q", "-b", "main");
+  sh(cwd, "config", "user.email", "t@example.com");
+  sh(cwd, "config", "user.name", "t");
+  f.initProfile({}, cwd);
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: main", "  review_rounds: 2", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, "check.mjs", checks);
+  write(cwd, "app.js", "export const a = 1;\n");
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-qm", "init");
+  sh(cwd, "checkout", "-qb", "factory/c1");
+  return cwd;
+}
+
+function accept(cwd, id, { tier = 1, surfaces = "none" } = {}) {
+  write(cwd, `.factory/state/work/${id}/request.md`, `DECISION: ACCEPT\nTIER: ${tier}\nSURFACES: ${surfaces}\nSLICED: no\n\n# Request\n`);
+}
+
+function commitAll(cwd, msg) {
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-qm", msg);
+}
+
+function toBuild(cwd, id) {
+  f.newItem(id, "t", { tier: 1 }, cwd);
+  accept(cwd, id);
+  for (const st of ["readiness", "spec", "build"]) f.setStage(id, st, {}, cwd);
+  f.approve(id, cwd);
+}
+
+test("init-profile copies templates and keeps edits", () => {
+  const cwd = tmp();
+  const r = f.initProfile({}, cwd);
+  assert.ok(r.written > 5);
+  const cfg = path.join(cwd, ".factory/config.yaml");
+  fs.writeFileSync(cfg, "edited");
+  f.initProfile({}, cwd);
+  assert.equal(fs.readFileSync(cfg, "utf8"), "edited");
+  for (const d of ["audits", "overrides", "knowledge"]) assert.ok(fs.existsSync(path.join(cwd, ".factory", d)));
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/.gitignore"), "utf8"), /^state\/$/m);
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/merge-policy.yaml")));
+});
+
+test("the YAML reader handles the factory's own files", () => {
+  const y = f.parseYaml(
+    "a: 1 # note\nb:\n  c: \"x # not a comment\"\n  d: [ui, security]\n  e:\n    - one\n    - two\nf: true\ng: ''\nh:\n- x\n- y\n",
+  );
+  assert.deepEqual(y, { a: 1, b: { c: "x # not a comment", d: ["ui", "security"], e: ["one", "two"] }, f: true, g: "", h: ["x", "y"] });
+  const tpl = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/config.yaml"), "utf8"));
+  assert.equal(tpl.budget.tier2, 12);
+  assert.ok(Array.isArray(tpl.pipeline.protected_paths));
+  assert.equal(tpl.models.build, "large");
+  assert.equal(tpl.intake.mode, "manual");
+  assert.deepEqual(tpl.intake.sources, ["chat"]);
+  assert.equal(tpl.intake.jira.project, "");
+  const pol = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/merge-policy.yaml"), "utf8"));
+  assert.equal(pol.mode, "advise");
+  assert.ok(pol.escalate_paths.includes("**/migrations/**"));
+});
+
+test("intake needs a verdict before readiness", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("i", "t", {}, cwd);
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /DECISION/);
+  write(cwd, ".factory/state/work/i/request.md", "DECISION: REJECT\n");
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /reject/);
+  f.reject("i", "Duplicates the export feature", cwd);
+  assert.equal(f.readState("i", cwd).status, "rejected");
+  assert.throws(() => f.setStage("i", "readiness", {}, cwd), /rejected/);
+  f.newItem("j", "t", { tier: 1 }, cwd);
+  accept(cwd, "j", { tier: 2, surfaces: "ui, security" });
+  const s = f.setStage("j", "readiness", {}, cwd).state;
+  assert.equal(s.tier, 2);
+  assert.deepEqual(s.surfaces, ["ui", "security"]);
+  assert.equal(s.budget.estimateUsd, 12);
+});
+
+test("a work item walks the pipeline only on evidence", () => {
+  const cwd = repo();
+  f.newItem("c1", "Fix count", { tier: 1 }, cwd);
+  accept(cwd, "c1");
+  f.setStage("c1", "readiness", {}, cwd);
+  f.setStage("c1", "spec", {}, cwd);
+  const blocked = f.setStage("c1", "build", {}, cwd);
+  assert.equal(blocked.code, f.EXIT.approval);
+  assert.equal(f.approve("c1", cwd).state.stage, "build");
+  assert.equal(f.readState("c1", cwd).round, 1);
+
+  write(cwd, "app.js", "export const a = 2;\n");
+  commitAll(cwd, "AC1");
+  assert.throws(() => f.setStage("c1", "test", {}, cwd), /gate/);
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8"), /^GATE: PASS/);
+  f.setStage("c1", "test", {}, cwd);
+
+  assert.throws(() => f.setStage("c1", "review", {}, cwd), /no rows/);
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result | Evidence |\n| --- | --- | --- |\n| T1 | fail | x |\n");
+  assert.throws(() => f.setStage("c1", "review", {}, cwd), /failed/);
+  f.setStage("c1", "build", {}, cwd);
+  assert.equal(f.readState("c1", cwd).round, 2);
+  write(cwd, "app.js", "export const a = 3;\n");
+  commitAll(cwd, "fix");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result | Evidence |\n| --- | --- | --- |\n| T1 | pass | x |\n");
+  f.setStage("c1", "review", {}, cwd);
+
+  assert.throws(() => f.setStage("c1", "ship", {}, cwd), /CRITICAL/);
+  write(cwd, ".factory/state/work/c1/review.md", "CRITICAL: 0\nHIGH: 1\nMEDIUM: 0\nLOW: 0\n\n## Summary\n");
+  assert.throws(() => f.setStage("c1", "ship", {}, cwd), /high/);
+  write(cwd, ".factory/state/work/c1/review.md", "CRITICAL: 0\nHIGH: 0\nMEDIUM: 0\nLOW: 2\n\n## Summary\n");
+  f.setStage("c1", "ship", {}, cwd);
+  assert.equal(f.done("c1", { pr: "https://github.com/o/r/pull/1" }, cwd).state.status, "done");
+});
+
+const failing = (cwd, id, rows) =>
+  write(cwd, `.factory/state/work/${id}/test-results.md`, `| ID | Result | Evidence |\n| --- | --- | --- |\n${rows.map(([r, v]) => `| ${r} | ${v} | x |`).join("\n")}\n`);
+
+test("review rounds are capped, and only a granted round goes past the cap, one at a time", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  failing(cwd, "c1", [["T3", "fail"]]);
+  f.setStage("c1", "build", {}, cwd);
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  f.ask("c1", "Two rounds failed on T3. Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
+  // An answer that doesn't ask for a round grants nothing.
+  f.answer("c1", "Q1", "Use your judgement", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  f.ask("c1", "Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
+  f.answer("c1", "Q2", "One more round", { grantRound: true }, cwd);
+  f.setStage("c1", "build", {}, cwd);
+  assert.equal(f.readState("c1", cwd).round, 3);
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 3 of 3/);
+});
+
+test("only blocking evidence sends work back, and a rework round is scoped to it", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  write(cwd, "app.js", "export const a = 2;\n");
+  write(cwd, "other.js", "export const b = 1;\n");
+  commitAll(cwd, "AC1");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.equal(f.scope("c1", cwd).full, true);
+  // Pre-existing and open rows don't block and don't send work back.
+  failing(cwd, "c1", [["T1", "pass"], ["E1", "pre-existing"], ["E2", "open"]]);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /nothing sends c1 back/);
+  f.setStage("c1", "review", {}, cwd);
+  // Medium findings don't send work back; a high one does, and the round records which.
+  write(cwd, ".factory/state/work/c1/review.md", "CRITICAL: 0\nHIGH: 0\nMEDIUM: 1\nLOW: 0\n\n## Findings\n| ID | Severity | Pass |\n| --- | --- | --- |\n| R1 | medium | ux |\n");
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /nothing sends c1 back/);
+  write(cwd, ".factory/state/work/c1/review.md", "CRITICAL: 0\nHIGH: 1\nMEDIUM: 1\nLOW: 0\n\n## Findings\n| ID | Severity | Pass |\n| --- | --- | --- |\n| R1 | medium | ux |\n| R2 | high | security |\n");
+  f.setStage("c1", "build", {}, cwd);
+  write(cwd, "app.js", "export const a = 3;\n");
+  commitAll(cwd, "fix R2");
+  const sc = f.scope("c1", cwd);
+  assert.equal(sc.full, false);
+  assert.equal(sc.round, 2);
+  assert.deepEqual(sc.findings, ["R2"]);
+  assert.deepEqual(sc.changed, ["app.js"]);
+  assert.match(f.formatScope(sc), /files the rework changed: app\.js/);
+});
+
+test("handoff tells the harness what the item needs, as data", () => {
+  const cwd = repo();
+  f.newItem("h1", "Title", { tier: 1 }, cwd);
+  assert.equal(f.handoff("h1", cwd).needs, "nothing");
+  f.ask("h1", "Which list?", { choices: ["A", "B"] }, cwd);
+  const h = f.handoff("h1", cwd);
+  assert.equal(h.needs, "answers");
+  assert.deepEqual(h.questions, [{ id: "Q1", question: "Which list?", choices: ["A", "B"] }]);
+  f.answer("h1", "Q1", "A", {}, cwd);
+  accept(cwd, "h1");
+  for (const st of ["readiness", "spec", "build"]) f.setStage("h1", st, {}, cwd);
+  assert.equal(f.handoff("h1", cwd).needs, "approval");
+  assert.equal(f.handoff("h1", cwd).next, "/factory-approve h1");
+});
+
+test("the gate fails on red checks, dirty trees and protected paths, and runs the base branch's checks", () => {
+  const cwd = repo({ checks: "console.error('boom'); process.exit(3)" });
+  f.newItem("c1", "t", {}, cwd);
+  const r = f.gate("c1", {}, cwd);
+  assert.equal(r.code, f.EXIT.gate);
+  const md = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8");
+  assert.match(md, /^GATE: FAIL/);
+  assert.match(md, /boom/);
+
+  write(cwd, "check.mjs", "process.exit(0)");
+  assert.match(f.gate("c1", {}, cwd).message, /clean tree/);
+  commitAll(cwd, "fix check");
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+
+  // A branch that edits its own config can't loosen the checks: the gate fails on the protected path.
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node -e \"process.exit(0)\"\n");
+  commitAll(cwd, "loosen");
+  const p = f.gate("c1", {}, cwd);
+  assert.equal(p.code, f.EXIT.gate);
+  assert.match(p.message, /protected paths/);
+});
+
+test("the gate reads its commands from the base branch", () => {
+  const cwd = repo();
+  // Unprotect config on main so the branch edit isn't caught by protected paths, then check which commands ran.
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\npipeline:\n  base_branch: main\n  protected_paths: [none-protected]\n");
+  commitAll(cwd, "config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("c1", "t", {}, cwd);
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node -e \"process.exit(0)\"\n");
+  write(cwd, "check.mjs", "process.exit(4)");
+  commitAll(cwd, "branch tries to swap the check");
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.gate);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8"), /node check\.mjs/);
+});
+
+test("the gate's verdict survives the factory's own records but not code changes", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  f.gate("c1", {}, cwd);
+  write(cwd, ".factory/state/work/c1/run-report.md", "notes");
+  // The state directory is never part of the code: nothing to commit, and the tree stays clean.
+  assert.equal(sh(cwd, "status", "--porcelain"), "");
+  f.setStage("c1", "test", {}, cwd);
+  failing(cwd, "c1", [["T1", "fail"]]);
+  f.setStage("c1", "build", {}, cwd);
+  f.gate("c1", {}, cwd);
+  write(cwd, "app.js", "changed");
+  commitAll(cwd, "code after gate");
+  assert.throws(() => f.setStage("c1", "test", {}, cwd), /gate/);
+});
+
+test("decide escalates by policy and passes a clean low-tier item", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\nauto_merge_max_tier: 1\nescalate_surfaces: [security]\nescalate_paths:\n  - package.json\n  - '**/migrations/**'\n");
+  commitAll(cwd, "policy");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  write(cwd, "db/migrations/001.sql", "create table x();");
+  commitAll(cwd, "migration");
+  f.gate("c1", { sync: true }, cwd);
+  let d = f.decide("c1", cwd).state.decision;
+  assert.equal(d.rules, "ESCALATE");
+  assert.match(d.reasons.join(" "), /migrations/);
+
+  const clean = repo();
+  toBuild(clean, "c1");
+  write(clean, "app.js", "export const a = 5;\n");
+  commitAll(clean, "change");
+  f.gate("c1", { sync: true }, clean);
+  d = f.decide("c1", clean).state.decision;
+  assert.equal(d.rules, "PASS", d.reasons.join("; "));
+  assert.match(fs.readFileSync(path.join(clean, ".factory/state/work/c1/policy-check.md"), "utf8"), /^RULES: PASS/);
+});
+
+test("the gate fails a branch that lowers the quality floor, unless the base branch allows it", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, "tests/a.test.js", "test('a', () => {\n  expect(1).toBe(1);\n  expect(2).toBe(2);\n});\n");
+  commitAll(cwd, "tests");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  const floor = () => f.floorFindings(cwd, "main").map((x) => x.rule);
+
+  write(cwd, "notes.md", "Never use `it.skip(` or `// @ts-ignore` to get green.\n");
+  write(cwd, "app.js", "export const a = 5;\n");
+  commitAll(cwd, "prose and a clean change");
+  assert.deepEqual(floor(), []);
+  assert.equal(f.gate("c1", {}, cwd).code, f.EXIT.ok);
+
+  write(cwd, "app.js", "// @ts-ignore\nexport const a = 5;\ntry { go(); } catch (e) {}\n");
+  commitAll(cwd, "suppress");
+  assert.deepEqual(floor(), ["suppression", "empty-catch"]);
+  const g = f.gate("c1", {}, cwd);
+  assert.equal(g.code, f.EXIT.gate);
+  assert.match(g.message, /quality floor/);
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8"), /suppression: app\.js:1/);
+
+  write(cwd, "app.js", "export const a = 5;\n");
+  write(cwd, "tests/a.test.js", "test.skip('a', () => {\n  expect(1).toBe(1);\n});\n");
+  commitAll(cwd, "skip and drop an assertion");
+  assert.deepEqual(floor().sort(), ["assertions-removed", "skipped-test"]);
+
+  sh(cwd, "rm", "-q", "tests/a.test.js");
+  commitAll(cwd, "delete the test");
+  assert.deepEqual(floor(), ["deleted-test"]);
+
+  // An exception on the base branch, with an owner and a future expiry, allows a case; an expired one doesn't.
+  sh(cwd, "checkout", "-q", "main", "--", "tests/a.test.js");
+  write(cwd, "app.js", "// @ts-ignore\nexport const a = 5;\n");
+  commitAll(cwd, "back to one suppression");
+  assert.deepEqual(floor(), ["suppression"]);
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/knowledge/exceptions.md", "| Rule | Path | Reason | Owner | Expires |\n| --- | --- | --- | --- | --- |\n| suppression | app.js | vendor typing gap | mike | 2999-01-01 |\n| * | legacy/** | old code | mike | 2000-01-01 |\n");
+  commitAll(cwd, "exception");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  assert.deepEqual(floor(), []);
+  write(cwd, "legacy/x.js", "// eslint-disable-next-line\nx();\n");
+  commitAll(cwd, "legacy");
+  assert.deepEqual(floor(), ["suppression"], "an expired exception allows nothing");
+});
+
+test("decide escalates large changes and untestable rows; tests and lockfiles don't count toward size", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\nescalate_over_lines: 5\n");
+  commitAll(cwd, "policy");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  toBuild(cwd, "c1");
+  write(cwd, "app.js", "export const a = 5;\n");
+  write(cwd, "tests/app.test.js", Array.from({ length: 40 }, (_, i) => `test('${i}', () => expect(${i}).toBe(${i}));`).join("\n") + "\n");
+  write(cwd, "package-lock.json", JSON.stringify({ x: Array.from({ length: 40 }, (_, i) => i) }, null, 1));
+  commitAll(cwd, "small change, big tests");
+  assert.equal(f.changedLines(cwd, "main"), 2);
+  f.gate("c1", { sync: true }, cwd);
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  assert.equal(f.decide("c1", cwd).state.decision.rules, "PASS");
+
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n| T2 | blocked |\n");
+  assert.match(f.decide("c1", cwd).state.decision.reasons.join(" "), /blocked test rows/);
+
+  write(cwd, ".factory/state/work/c1/test-results.md", "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  write(cwd, "app.js", Array.from({ length: 10 }, (_, i) => `export const a${i} = ${i};`).join("\n") + "\n");
+  commitAll(cwd, "bigger");
+  f.gate("c1", { sync: true }, cwd);
+  assert.match(f.decide("c1", cwd).state.decision.reasons.join(" "), /changes 11 lines outside tests and lockfiles \(over 5\)/);
+  assert.ok(f.ESCALATE_SURFACES.includes("messaging") && f.readPolicy(tmp()).escalate_surfaces.includes("public"));
+});
+
+test("wip counts items waiting on the human, and /factory-run stops at the limit", () => {
+  const cwd = repo();
+  f.newItem("w1", "one", {}, cwd);
+  f.ask("w1", "Which list?", {}, cwd);
+  assert.equal(f.wip(cwd).full, false);
+  f.newItem("w2", "two", {}, cwd);
+  f.ask("w2", "Which board?", {}, cwd);
+  f.newItem("w3", "three", {}, cwd);
+  const w = f.wip(cwd);
+  assert.deepEqual(w.waiting.map((x) => x.id), ["w1", "w2"]);
+  assert.equal(w.full, true);
+  assert.equal(spawnSync("node", [CLI, "wip"], { cwd }).status, f.EXIT.waiting);
+  write(cwd, ".factory/config.yaml", fs.readFileSync(path.join(cwd, ".factory/config.yaml"), "utf8").replace("pipeline:\n", "pipeline:\n  wip_limit: 0\n"));
+  assert.equal(f.wip(cwd).full, false);
+});
+
+// An item at ship with a synced gate, clean results and review.
+function shipped(cwd, id) {
+  toBuild(cwd, id);
+  write(cwd, "app.js", "export const a = 5;\n");
+  commitAll(cwd, "change");
+  f.gate(id, {}, cwd);
+  write(cwd, `.factory/state/work/${id}/test-results.md`, "| ID | Result |\n| --- | --- |\n| T1 | pass |\n");
+  write(cwd, `.factory/state/work/${id}/review.md`, "CRITICAL: 0\nHIGH: 0\n\n## Summary\n");
+  for (const st of ["test", "review", "ship"]) f.setStage(id, st, {}, cwd);
+}
+
+test("the harness delivers and merges; the engine hands over, clears and records", () => {
+  const cwd = repo();
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  // Delivery needs a synced gate; the work already contains main, so the last result stands.
+  assert.throws(() => f.deliver("c1", cwd), /gate c1 --sync/);
+  const g = f.gate("c1", { sync: true }, cwd);
+  assert.match(g.message, /reused/);
+  const r = f.deliver("c1", cwd);
+  assert.match(r.message, /factory\/c1 into main/);
+  let h = f.handoff("c1", cwd);
+  assert.equal(h.needs, "delivery");
+  assert.equal(h.delivery.revision, sh(cwd, "rev-parse", "HEAD"));
+  assert.match(h.delivery.description, /explainer\.md$/);
+  assert.throws(() => f.delivered("c1", "  ", cwd), /needs the delivery's reference/);
+  f.delivered("c1", "https://github.com/o/r/pull/9", cwd);
+  assert.equal(f.handoff("c1", cwd).needs, "nothing");
+
+  // advise mode: delivered and decided with nothing asked, the harness watches the delivery instead of resuming.
+  f.decide("c1", cwd);
+  h = f.handoff("c1", cwd);
+  assert.equal(h.needs, "review");
+  assert.equal(h.next, null);
+  assert.throws(() => f.merge("c1", {}, cwd), /advise.*--human/);
+  assert.throws(() => f.merge("c1", { human: true }, cwd), /no answer/);
+  f.ask("c1", "Merge PR 9?", { choices: ["Merge", "Not yet"] }, cwd);
+  f.answer("c1", "Q1", "Merge", {}, cwd);
+  assert.equal(f.guard("gh pr merge 9 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  f.merge("c1", { human: true }, cwd);
+  h = f.handoff("c1", cwd);
+  assert.equal(h.needs, "merge");
+  assert.equal(h.merge.ref, "https://github.com/o/r/pull/9");
+  // The guard lets through exactly the cleared merge, nothing else.
+  assert.equal(f.guard("gh pr merge 9 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, false);
+  assert.equal(f.guard("gh pr merge 10 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  // A code change and a new gate void the clearance, and the old decision and yes with it.
+  write(cwd, "app.js", "export const a = 6;\n");
+  commitAll(cwd, "late fix");
+  f.gate("c1", { sync: true }, cwd);
+  assert.deepEqual(f.approvedMerges(cwd), []);
+  assert.throws(() => f.merge("c1", { human: true }, cwd), /changed since `decide c1`/);
+  f.decide("c1", cwd);
+  assert.throws(() => f.merge("c1", { human: true }, cwd), /no answer/);
+  f.ask("c1", "Merge PR 9 now?", { choices: ["Merge", "Not yet"] }, cwd);
+  f.answer("c1", "Q2", "Merge", {}, cwd);
+  f.merge("c1", { human: true }, cwd);
+  const m = f.merged("c1", cwd);
+  assert.equal(m.state.status, "done");
+  // Done means done: the engine tells whoever reads the result that the item ends here.
+  assert.match(m.message, /ends here.*Offer no follow-up/);
+  assert.deepEqual(f.approvedMerges(cwd), []);
+  // The item's own log records every change, oldest first.
+  const log = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/events.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(log[0].stage, "intake");
+  assert.equal(log.at(-1).status, "done");
+  assert.ok(log.some((e) => e.note === "delivered https://github.com/o/r/pull/9"));
+});
+
+test("merge refuses when policy is off, outside auto without a yes, and before ship", () => {
+  const cwd = repo();
+  f.newItem("c1", "t", {}, cwd);
+  assert.throws(() => f.merge("c1", {}, cwd), /advise.*--human/);
+  assert.throws(() => f.merge("c1", { human: true }, cwd), /shipped/);
+  write(cwd, ".factory/merge-policy.yaml", "mode: off\n");
+  assert.throws(() => f.merge("c1", { human: true }, cwd), /off/);
+  write(cwd, ".factory/merge-policy.yaml", "mode: auto\n");
+  assert.throws(() => f.merge("c1", {}, cwd), /shipped/);
+});
+
+test("the synced gate checks the work contains the base; bringing it up to date is the harness's job", () => {
+  const cwd = repo();
+  shipped(cwd, "c1");
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, "base.js", "export const b = 1;\n");
+  commitAll(cwd, "base moved");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  const before = sh(cwd, "rev-parse", "HEAD");
+  assert.equal(f.gate("c1", { sync: true }, cwd).code, f.EXIT.gate);
+  assert.equal(sh(cwd, "rev-parse", "HEAD"), before, "the engine never merges");
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1-synced.md"), "utf8"), /doesn't contain main/);
+  sh(cwd, "merge", "-q", "--no-edit", "main");
+  assert.equal(f.gate("c1", { sync: true }, cwd).code, f.EXIT.ok);
+});
+
+test("the state directory lives wherever the harness puts it, and old state migrates", () => {
+  const cwd = repo();
+  const elsewhere = tmp();
+  process.env.FACTORY_STATE_DIR = elsewhere;
+  try {
+    f.newItem("s1", "Somewhere else", {}, cwd);
+    assert.ok(fs.existsSync(path.join(elsewhere, "work/s1/status.json")));
+    assert.ok(fs.existsSync(path.join(elsewhere, "board.json")));
+    assert.ok(fs.existsSync(path.join(elsewhere, "telemetry/events.jsonl")));
+    assert.ok(!fs.existsSync(path.join(cwd, ".factory/state")));
+    assert.equal(f.stateDir(cwd), elsewhere);
+  } finally {
+    delete process.env.FACTORY_STATE_DIR;
+  }
+  // An item from before the move: found, explained, and copied over by migrate-state.
+  const old = repo();
+  write(old, ".factory/work/o1/status.json", JSON.stringify({ id: "o1", title: "old", stage: "spec", status: "running", history: [], questions: [], budget: { estimateUsd: 4, spentUsd: 0, minutes: 0 } }));
+  assert.throws(() => f.readState("o1", old), /migrate-state/);
+  const m = f.migrateState(old);
+  assert.equal(m.items, 1);
+  assert.match(m.message, /git rm -r --cached \.factory\/work/);
+  assert.equal(f.readState("o1", old).title, "old");
+});
+
+test("a harness can supply revision ids without git", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node -e \"process.exit(0)\"\n");
+  f.newItem("n1", "No git", {}, cwd);
+  assert.throws(() => f.gate("n1", {}, cwd), /FACTORY_REVISION_CMD/);
+  process.env.FACTORY_REVISION_CMD = "echo rev-42";
+  try {
+    const g = f.gate("n1", {}, cwd);
+    assert.equal(g.code, f.EXIT.ok, g.message);
+    assert.equal(f.readState("n1", cwd).gate.commit, "rev-42");
+    assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/n1/gate-r1.md"), "utf8"), /protected paths \| not checked/);
+  } finally {
+    delete process.env.FACTORY_REVISION_CMD;
+  }
+});
+
+test("questions put the item in waiting until all are answered", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("q", "t", {}, cwd);
+  const a = f.ask("q", "Which layout?", { choices: ["stack", "scroll"] }, cwd);
+  assert.equal(a.code, f.EXIT.waiting);
+  f.ask("q", "Size?", {}, cwd);
+  f.answer("q", "Q1", "stack", {}, cwd);
+  assert.equal(f.readState("q", cwd).status, "waiting");
+  f.answer("q", "Q2", "44px", {}, cwd);
+  assert.equal(f.readState("q", cwd).status, "running");
+  assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/q/questions.md"), "utf8"), /Or write your own answer/);
+});
+
+test("budget warns at 100% and stops at 150%", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("b", "t", { tier: 1 }, cwd);
+  assert.equal(f.spend("b", 2, {}, cwd).message, null);
+  assert.match(f.spend("b", 2, {}, cwd).message, /Warning/);
+  const stop = f.spend("b", 2, {}, cwd);
+  assert.equal(stop.code, f.EXIT.budget);
+  assert.equal(stop.state.status, "budget-stop");
+  const raised = f.raise("b", 10, "bigger than it looked", cwd);
+  assert.equal(raised.state.status, "running");
+  assert.equal(f.spend("b", 1, {}, cwd).code, f.EXIT.ok);
+});
+
+test("can't skip stages", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("a", "t", {}, cwd);
+  assert.throws(() => f.setStage("a", "spec", {}, cwd), /jump/);
+});
+
+test("board.json tracks every item and the server serves it read-only", async () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  f.newItem("b1", "Board item", { source: "trello" }, cwd);
+  f.ask("b1", "Which?", {}, cwd);
+  const board = JSON.parse(fs.readFileSync(path.join(cwd, ".factory/state/board.json"), "utf8"));
+  assert.equal(board.items[0].id, "b1");
+  assert.match(board.items[0].waitingOn, /Q1/);
+  assert.ok(board.items[0].files.includes("questions.md"));
+
+  const server = f.boardServer(cwd).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = async (p, init) => {
+    const res = await fetch(base + p, init);
+    return { status: res.status, text: await res.text() };
+  };
+  assert.match((await get("/")).text, /<title>/);
+  assert.equal(JSON.parse((await get("/board.json")).text).items.length, 1);
+  assert.match((await get("/work/b1/questions.md")).text, /Which\?/);
+  assert.equal((await get("/work/b1/..%2F..%2Fconfig.yaml")).status, 404);
+  assert.equal((await get("/work/b1/status.json.tmp")).status, 404);
+  assert.equal((await get("/board.json", { method: "POST" })).status, 405);
+  server.close();
+});
+
+test("guardrails", () => {
+  for (const c of ["git push --force", "git push -f origin x", "git push origin main", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "rm -rf /", "rm -rf .git", "gh pr merge 3 --squash"])
+    assert.equal(f.guard(c).blocked, true, c);
+  for (const c of ["git push origin factory/card-1", "git push -u origin feat/x", "git reset HEAD file", "git status", "rm -rf node_modules", "gh pr create"])
+    assert.equal(f.guard(c).blocked, false, c);
+  // Each command is checked on its own, and heredoc bodies are text, not commands.
+  for (const c of ["gh api repos/o/r/pulls -f title=x && git push -u origin feat/x", "cat > notes.md <<'EOF'\ngit push --force\nEOF\ngit status"])
+    assert.equal(f.guard(c).blocked, false, c);
+  for (const c of ["git status && git push -f origin feat/x", "echo hi; git reset --hard"]) assert.equal(f.guard(c).blocked, true, c);
+});
+
+test("CLI exit codes follow the host contract", () => {
+  const cwd = repo({ checks: "process.exit(1)" });
+  const run = (...a) => spawnSync("node", [CLI, ...a], { cwd, encoding: "utf8" });
+  assert.equal(run("new", "c1", "Title", "--tier", "0").status, 0);
+  assert.equal(run("gate", "c1").status, 12);
+  assert.equal(run("stage", "c1", "spec").status, 1);
+  assert.equal(run("ask", "c1", "What?", "--choices", "a|b").status, 10);
+  assert.equal(run("guard", "git", "push", "--force").status, 2);
+  const st = JSON.parse(run("status", "c1", "--json").stdout);
+  assert.equal(st[0].status, "waiting");
+  assert.match(run("status", "--brief").stdout, /c1 · intake · waiting/);
+});
+
+test("guard hook reads the host's JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "git reset --hard" } }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("plugin files are consistent", () => {
+  const root = path.resolve(import.meta.dirname, "..");
+  const skills = fs.readdirSync(path.join(root, "skills"));
+  for (const name of skills) {
+    const md = fs.readFileSync(path.join(root, "skills", name, "SKILL.md"), "utf8");
+    const fm = md.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+    assert.match(fm, new RegExp(`^name: ${name}$`, "m"), `${name}: name`);
+    assert.match(fm, /^description: .{20,}/m, `${name}: description`);
+    assert.match(fm, /^disable-model-invocation: true$/m, `${name}: user-invoked only`);
+    for (const [, link] of md.matchAll(/\]\(([^)#]+\.md)\)/g))
+      assert.ok(fs.existsSync(path.resolve(root, "skills", name, link)), `${name}: broken link ${link}`);
+  }
+  for (const a of fs.readdirSync(path.join(root, "agents"))) {
+    const md = fs.readFileSync(path.join(root, "agents", a), "utf8");
+    assert.match(md, new RegExp(`^name: ${a.replace(".md", "")}$`, "m"), a);
+  }
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) assert.ok(fs.readdirSync(path.join(root, "references/stages")).some((f) => f.startsWith(`${n}-`)));
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin/plugin.json"), "utf8"));
+  const cursor = JSON.parse(fs.readFileSync(path.join(root, ".cursor-plugin/plugin.json"), "utf8"));
+  assert.equal(manifest.name, "factory");
+  assert.equal(manifest.version, cursor.version);
+  assert.ok(fs.existsSync(path.join(root, "dashboard/dashboard.html")));
+  // Every engine command that a stage guide or skill tells an agent to run exists in the engine.
+  const engine = fs.readFileSync(path.join(root, "scripts/factory.mjs"), "utf8");
+  const docs = [
+    ...fs.readdirSync(path.join(root, "references/stages")).map((x) => path.join(root, "references/stages", x)),
+    path.join(root, "HARNESS.md"),
+    path.join(root, "references/pipeline.md"),
+    ...skills.map((x) => path.join(root, "skills", x, "SKILL.md")),
+  ];
+  for (const file of docs)
+    for (const [, cmd] of fs.readFileSync(file, "utf8").matchAll(/`([a-z-]+) <id>/g))
+      assert.match(engine, new RegExp(`case "${cmd}"`), `${path.relative(root, file)} names engine command ${cmd}`);
+});

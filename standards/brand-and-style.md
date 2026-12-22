@@ -1,6 +1,6 @@
 # Brand, diagrams, and site/blog standards
 
-Settled rules for Gold Valley public and product surfaces. Consuming repos pin factory `main` once per task (see `docs/adopt.md`) and follow these files. Do not copy them into the consumer.
+Settled rules for Gold Valley public and product surfaces. Projects import this file through the factory's `shared_standards` (see `docs/adopt.md`). Change it here, never in a project's imported copy.
 
 ## Brand tokens
 
