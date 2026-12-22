@@ -29,7 +29,7 @@ Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and Git
 
 Use the host's plugin system where it has one, else keep a copy outside the project:
 
-- **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory-v2`, then `/plugin install factory@gvs-factory-v2`.
+- **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory-v2`, then `/plugin install factory@gvs-factory-v2`. If adding the marketplace fails with `Permission denied (publickey)` or "not found", git can't read the private repo: run `gh auth login` (HTTPS, with git credentials) and add it as `https://github.com/goldvalleysolutions/gvs-factory-v2.git`.
 - **Cursor:** the plugin ships a `.cursor-plugin/plugin.json`. Install it from the repo through Cursor's plugin support where available.
 - **Grok Build, GrokBot, or any host without plugins:** clone the repo to `~/.gvs-factory-v2` (outside the project), and add the section in step 3 to the project's `AGENTS.md` so the host finds the skills.
 

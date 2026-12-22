@@ -1,94 +1,204 @@
 # gvs-factory-v2
 
-A portable software factory. Give it a request (a ticket from Trello, GitHub Issues, Jira or Linear, an Obsidian board item, an audit finding or plain text) and it takes it to a reviewed pull request: it checks the request is ready, writes a spec with an estimate for one approval, builds with every check green, tests independently, reviews, and explains what it did.
+A software factory for coding agents. Give it a request (plain text, or a ticket from Trello, GitHub Issues, Jira, Linear or an Obsidian board) and it takes the request to a reviewed pull request:
 
-It runs in **Claude Code**, **Grok Build**, **GrokBot** and **Cursor**. Nothing in it is specific to one host or one project: each project's standards live in that project's `.factory/` folder. It's self-contained: every skill, agent and script it uses ships in the plugin.
+- it checks the request is clear enough to build;
+- it writes a spec with an estimate for you to approve;
+- it builds until every check passes, then tests and reviews in fresh contexts;
+- it hands you the PR with a plain explanation.
 
-**Needs on the machine:** git and Node 20+. Optional: `gh` (opens PRs; otherwise the branch is left for you), gitleaks and Semgrep (secret and code scans; skipped with a note if absent), and the host's Trello, Atlassian (Jira), Linear or Figma connectors for those sources.
+You approve the spec once and answer the merge question. Everything in between runs on its own.
 
-## Install
+**Version 0.3.0.** Built for Claude Code. Cursor, Grok Build and GrokBot use the same files through [`INSTALL.md`](INSTALL.md).
 
-Paste this into your coding agent, opened in your project:
+## What you need
+
+- **Read access to this repository.** It's private, so git on your machine must be signed in to GitHub. Run `gh auth login` and choose HTTPS with git credentials, or use an SSH key on your GitHub account.
+- **git and Node 20 or later.**
+- **A project that is a git repository** with an `origin` remote.
+- **Optional:**
+  - `gh`: opens GitHub PRs and reads GitHub Issues.
+  - gitleaks and Semgrep: secret and code scans. Without them, those checks are skipped with a note.
+  - Your agent's Trello, Atlassian (Jira), Linear or Figma connectors, if your work comes from there.
+
+## 1. Install the plugin (once per machine)
+
+In a terminal:
+
+```bash
+claude plugin marketplace add goldvalleysolutions/gvs-factory-v2
+claude plugin install factory@gvs-factory-v2
+claude plugin list        # shows factory@gvs-factory-v2, enabled
+```
+
+Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory-v2` and `/plugin install factory@gvs-factory-v2`. Restart Claude Code afterwards.
+
+**On another agent** (Cursor, Grok Build, GrokBot), open your project and paste:
 
 ```text
 Install the GVS software factory in this project by following INSTALL.md in
 https://github.com/goldvalleysolutions/gvs-factory-v2
 ```
 
-The agent installs the plugin, then `/factory-initialize` asks how work will reach the factory (manual requests, or tickets from Trello, GitHub Issues, Jira, Linear or an Obsidian board) and how merging should work, reads the code, writes the project's standards with rule IDs, and checks the gate passes. [`INSTALL.md`](INSTALL.md) has the details.
+## 2. Set up a project (once per project)
 
-Or by hand in Claude Code:
+Open Claude Code in the project and run:
 
 ```text
-/plugin marketplace add goldvalleysolutions/gvs-factory-v2
-/plugin install factory@gvs-factory-v2
 /factory-initialize
 ```
 
-## Use
+It asks a few questions as one form:
+- how work reaches the factory: requests you type, or tickets from a board;
+- how merging works: `advise` (the default), `auto` for small changes, or `off`;
+- whether tiny changes need your approval.
+
+Then it reads the code and writes the project's standards as rules with IDs. It finds the commands that check the code (install, lint, types, tests, build, audit) and confirms they pass.
+
+**Then commit `.factory/` and push it to your main branch before the first request.** The factory reads its check commands from that branch (`pipeline.base_branch` in `config.yaml`), so a work branch can't change the checks that judge it.
+
+| In `.factory/` | What it is | In git? |
+| --- | --- | --- |
+| `config.yaml` | Commands, intake source, budgets, model sizes | yes |
+| `merge-policy.yaml` | When the factory may merge without asking | yes |
+| `knowledge/` | The project's standards, each rule with an ID | yes |
+| `audits/`, `overrides/` | Audit reports, project-specific overrides | yes |
+| `state/` | The factory's own records: work items, logs, evidence, the board | no (ignored) |
+
+## 3. Run it
+
+### One request
+
+```text
+/factory-card Let organizers remove any claim from their event
+```
+
+The argument can also be a ticket URL or id. What happens:
+
+1. **Questions, if needed.** If something important is unclear, it asks once, as a short form with choices. Reply in chat.
+2. **Spec and estimate.** It shows the acceptance criteria and a cost estimate. Approve with `/factory-approve <id>`, or ask for changes.
+3. **Build, test, review.** This runs on its own. Only a failing test, a critical or high finding, or a failed check sends work back, and a second round covers only what failed.
+4. **Pull request.** It opens a PR into your main branch with an explanation: what changed, why, how to check it yourself, and anything left open.
+5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking.
+
+Whenever it stops, its last message says exactly what it needs. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
+
+### Tickets
+
+Set intake to tickets in `/factory-initialize`, mark a small ticket ready on your board, then run:
+
+```text
+/factory-run
+```
+
+It works through every ready ticket, each in a fresh context. Questions, approvals and the PR link go back on the ticket itself. When someone answers there, `/factory-resume <id>` continues.
+
+### Watch it
+
+`/factory-board` opens a live board at `http://127.0.0.1:4870/`. Every item shows as a card moving through the stages; click one to see its files.
+
+### All commands
 
 | Command | What it does |
 | --- | --- |
-| `/factory-card <request>` | One request, intake to PR |
-| `/factory-run` | Every ready ticket in your intake source |
-| `/factory-status [id]` | Where things stand |
-| `/factory-board` | Live board in your browser |
-| `/factory-reject <id> <reason>` | Drop an item, with the reason sent to its source |
+| `/factory` | What the factory can do here, and which command to use |
+| `/factory-initialize` | Set up the project (once) |
+| `/factory-card <request>` | One request, from intake to PR |
+| `/factory-run` | Every ready ticket from your board |
 | `/factory-approve <id>` | Approve a spec and its estimate |
-| `/factory-resume <id>` | Continue after answers or a raised budget |
-| `/factory-test <id> [--env name]` | Independent test, or post-deploy checks |
-| `/factory-ship <id> --env name` | Deploy, watch, then test |
-| `/factory-rules [area]` | View the standards |
-| `/factory-update` | Change standards, config or the factory (locally or as a PR) |
-| `/factory-feedback` | Record what went well or badly |
+| `/factory-resume <id>` | Continue after answers, an approval or a raised budget |
+| `/factory-status [id]` | Where items stand and what each waits on |
+| `/factory-board` | Live board in your browser |
+| `/factory-reject <id> <reason>` | Drop an item; the reason goes back to its source |
+| `/factory-test <id> [--env name]` | Test an item again, or run post-deploy checks |
+| `/factory-ship <id> --env name` | Deploy, watch it come up, then test |
+| `/factory-rules [area or rule id]` | Show the project's standards |
+| `/factory-update` | Change standards, config or the factory, when you ask |
+| `/factory-feedback [id] <text>` | Record what went well or badly, for the next update |
 | `/factory-reinitialize` | Re-learn the codebase, keeping your decisions |
-| `/audit-test-coverage` `/audit-ux` `/audit-frontend` `/audit-backend` `/audit-security` | On-demand audits; findings become specs for `/factory-card` |
+| `/audit-test-coverage`, `/audit-ux`, `/audit-frontend`, `/audit-backend`, `/audit-security` | On-demand audits; findings can become requests |
+
+## Merging, budgets and safety
+
+- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default, security, payments, data and infra changes, and edits to dependencies, CI or migrations, always come to you.
+- **Budgets:** each spec carries an estimate. The factory warns at 100% of it and stops at 150%.
+- **Safety:** in Claude Code, a hook blocks force pushes, pushes to the main branch, `reset --hard`, other destructive git commands, and merges the factory hasn't cleared.
+- **Scope:** one request is one work item and one PR. Anything left open is listed as notes; the factory never starts follow-up work on its own.
+
+## Updating
+
+```bash
+claude plugin marketplace update gvs-factory-v2
+claude plugin update factory@gvs-factory-v2
+```
+
+Restart Claude Code afterwards. Your project's `.factory/` is kept as it is. To pick up new defaults or rules, run `/factory-update`.
+
+**Coming from 0.2.x**, which kept work items in `.factory/work/` in git? Ask your agent to run the engine's `migrate-state` command once in the project, and follow what it prints.
+
+## Uninstalling
+
+Run `claude plugin uninstall factory@gvs-factory-v2`. Delete `.factory/` from a project if you no longer want its standards and records.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `marketplace add` fails with `Permission denied (publickey)` or "not found" | Your machine can't read the private repo. Run `gh auth login`, or add with the HTTPS URL: `claude plugin marketplace add https://github.com/goldvalleysolutions/gvs-factory-v2.git` |
+| The first request's checks fail on code you didn't touch | The checks must pass on your main branch first. Fix the command with `/factory-update`, or fix the project |
+| "reads its commands from the base branch" | Commit and push `.factory/` to the main branch, then try again |
+| The board's port is taken | `/factory-board --port 4871` |
+| An item looks stuck | `/factory-status <id>` says what it waits on. Answer that, then `/factory-resume <id>` |
+| A command was blocked | The safety hook names the rule. The factory merges only what its merge policy cleared |
 
 ## How it works
 
 ```mermaid
 flowchart LR
   I[Intake: accept, ask, reject] --> R[Readiness] --> S[Spec + estimate]
-  S -->|you approve spec and budget| B[Build]
-  B --> G[Gate: scripted checks] --> T[Test, fresh context] --> V[Review]
+  S -->|you approve| B[Build]
+  B --> G[Gate: scripted checks] --> T[Test, fresh context] --> V[Review, fresh context]
   G -->|fail| B
-  T -->|fail| B
+  T -->|failed row| B
   V -->|critical or high| B
-  V --> G2[Gate again on synced base] --> D[Decide: merge policy + approver]
+  V --> P[PR on an up-to-date base] --> D[Decide: merge policy + approver]
   D -->|policy allows| M[Merge]
   D -->|otherwise| Q[One question for you]
 ```
 
-The engine moves an item only on evidence: an intake verdict, a gate that passed for the current revision, test rows that all pass, a review with no critical or high findings. The gate reads its commands from the base branch, so a branch can't change the checks that judge it, and it fails any branch that edits protected factory files.
+The engine (`plugins/factory/scripts/factory.mjs`) moves an item only on evidence: an intake verdict, a gate that passed on the current code, test rows that pass, and a review with no critical or high findings.
 
-You're needed at a few points only: answering readiness questions (as a form with choices), approving the spec and its estimate, and the merge. `.factory/merge-policy.yaml` decides the merge: `advise` (the default) checks everything, then asks you, and merges when you say so; `auto` clears tier 0 and 1 items that pass every rule and the approver for merging, and asks you one specific question about the rest. The factory never pushes or merges itself: whatever runs it does, with the tools it has. Budgets warn at 100% of the estimate and stop at 150%.
+Runs are kept small:
+- files carry the work between stages;
+- scripts run the checks, and agents read a short result;
+- each stage gets a model size from `config.yaml`;
+- each ticket gets a fresh context.
 
-The factory keeps its own state (work items, logs, evidence, telemetry, the board) apart from your code: in `.factory/state/`, which git ignores, or wherever the harness points `FACTORY_STATE_DIR`. Nothing about a work item is committed to your project.
+See **Context discipline** in `plugins/factory/references/pipeline.md`.
 
-`/factory-board` serves a live board from that state, which the engine rewrites on every change, whichever host is running.
+### Running it from a script, CI or another agent
 
-### Running it from a harness
-
-The factory decides the work; whatever runs it (an agent session, a script, CI) provides the tools, sessions, storage and delivery. [`plugins/factory/HARNESS.md`](plugins/factory/HARNESS.md) is the contract: who does what, the `handoff <id> --json` record that says what an item needs next, how answers, cost, delivery and merges come back, and where the factory's state lives.
-
-### Keeping runs small
-
-Runs are built to fit inside a plan's limits: files carry the work between stages, scripts run the checks and agents read a short result, each stage gets a model size from `config.yaml`, small items skip the test planner and the skeptic, and `/factory-run` gives every item a fresh context. See **Context discipline** in `plugins/factory/references/pipeline.md`.
+The factory decides the work. Whatever runs it (the harness) provides the tools and sessions, keeps the factory's state, opens the PR and merges. [`plugins/factory/HARNESS.md`](plugins/factory/HARNESS.md) is the contract. It covers:
+- `handoff <id> --json`, the record that says what an item needs next;
+- how answers, cost, delivery and merges come back;
+- `FACTORY_STATE_DIR`, which keeps state outside the project;
+- `FACTORY_REVISION_CMD`, for code that isn't in git.
 
 ## Repository layout
 
 | Path | What |
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest |
-| `plugins/factory/` | The plugin: skills, agents, hooks, engine script, templates |
-| `plugins/factory/HARNESS.md` | The harness contract: what the factory does, what whatever runs it does, and how they talk |
+| `plugins/factory/` | The plugin: skills, agents, hooks, engine, templates |
+| `plugins/factory/HARNESS.md` | The harness contract |
 | `plugins/factory/references/` | Pipeline, stage guides, intake sources, audit report format |
+| `INSTALL.md` | Install steps for agents, including hosts without plugins |
 
 ## Develop
 
 ```bash
-npm test                         # engine and plugin consistency tests
+npm test                         # engine and consistency tests
 claude plugin validate .         # manifest checks
 ```
 
-See `AGENTS.md` for conventions when changing the factory itself. Evaluations live in the private `gvs-factory-evals` repo.
+See `AGENTS.md` for conventions when changing the factory. Evaluations live in the private `gvs-factory-evals` repo.
