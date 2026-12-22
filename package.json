@@ -1,0 +1,9 @@
+{
+  "name": "gvs-factory-v2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test plugins/factory/tests/*.test.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

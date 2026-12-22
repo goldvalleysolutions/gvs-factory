@@ -1,0 +1,8 @@
+{
+  "name": "factory",
+  "version": "0.3.0",
+  "description": "A portable software factory: intake, readiness, spec, build, test, review and ship, with on-demand audits.",
+  "skills": "../skills",
+  "agents": "../agents",
+  "hooks": "../hooks/hooks.json"
+}

@@ -1,99 +1,202 @@
-# Gold Valley Solutions Software Factory
+# gvs-factory-v2
 
-This repo defines a software factory: a process for turning ideas into working software with a team of AI agents and one human approver. It holds the process, shared standards (architecture, packaging, brand and style), and a local verification script. It contains no project code.
+A software factory for coding agents. Give it a request (plain text, or a ticket from Trello, GitHub Issues, Jira, Linear or an Obsidian board) and it takes the request to a reviewed pull request:
 
-**Software Factory v2** (December 11, 2026) runs on seven custom skills. The third-party Superpowers plugin and the earlier step-by-step process are retired. Each consuming repo keeps its own living standards in `docs/*-standards.md`, created with `gvs-init`.
+- it checks the request is clear enough to build;
+- it writes a spec with an estimate for you to approve;
+- it builds until every check passes, then tests and reviews in fresh contexts;
+- it hands you the PR with a plain explanation.
 
-## Install
+You approve the spec once and answer the merge question. Everything in between runs on its own.
 
-The factory is self-contained: the seven skills ship in this repo with the process, standards, templates and `verify-local.sh` they read.
+**Version 0.3.0.** Built for Claude Code. Cursor, Grok Build and GrokBot use the same files through [`INSTALL.md`](INSTALL.md).
 
-```text
-/plugin marketplace add goldvalleysolutions/gvs-factory
-/plugin install gvs@gvs-factory-v1
+## What you need
+
+- **git and Node 20 or later.**
+- **A project that is a git repository** with an `origin` remote.
+- **Optional:**
+  - `gh`: opens GitHub PRs and reads GitHub Issues.
+  - gitleaks and Semgrep: secret and code scans. Without them, those checks are skipped with a note.
+  - Your agent's Trello, Atlassian (Jira), Linear or Figma connectors, if your work comes from there.
+
+## 1. Install the plugin (once per machine)
+
+In a terminal:
+
+```bash
+claude plugin marketplace add goldvalleysolutions/gvs-factory-v2
+claude plugin install factory@gvs-factory-v2
+claude plugin list        # shows factory@gvs-factory-v2, enabled
 ```
 
-Cursor reads `.cursor-plugin/plugin.json`; other hosts can load `skills/` directly. Local verification also needs gitleaks and Semgrep on the machine (trivy for container images).
+Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory-v2` and `/plugin install factory@gvs-factory-v2`. Restart Claude Code afterwards.
+
+**On another agent** (Cursor, Grok Build, GrokBot), open your project and paste:
+
+```text
+Install the GVS software factory in this project by following INSTALL.md in
+https://github.com/goldvalleysolutions/gvs-factory-v2
+```
+
+## 2. Set up a project (once per project)
+
+Open Claude Code in the project and run:
+
+```text
+/factory-initialize
+```
+
+It asks a few questions as one form:
+- how work reaches the factory: requests you type, or tickets from a board;
+- how merging works: `advise` (the default), `auto` for small changes, or `off`;
+- whether tiny changes need your approval.
+
+Then it reads the code and writes the project's standards as rules with IDs. It finds the commands that check the code (install, lint, types, tests, build, audit) and confirms they pass.
+
+**Then commit `.factory/` and push it to your main branch before the first request.** The factory reads its check commands from that branch (`pipeline.base_branch` in `config.yaml`), so a work branch can't change the checks that judge it.
+
+| In `.factory/` | What it is | In git? |
+| --- | --- | --- |
+| `config.yaml` | Commands, intake source, budgets, model sizes | yes |
+| `merge-policy.yaml` | When the factory may merge without asking | yes |
+| `knowledge/` | The project's standards, each rule with an ID | yes |
+| `audits/`, `overrides/` | Audit reports and project overrides, once you make any | yes |
+| `state/` | The factory's own records: work items, logs, evidence, the board | no (ignored) |
+
+## 3. Run it
+
+### One request
+
+```text
+/factory-card Let organizers remove any claim from their event
+```
+
+The argument can also be a ticket URL or id. What happens:
+
+1. **Questions, if needed.** If something important is unclear, it asks once, as a short form with choices. Reply in chat.
+2. **Spec and estimate.** It shows the acceptance criteria and a cost estimate. Approve with `/factory-approve <id>`, or ask for changes.
+3. **Build, test, review.** This runs on its own. Only a failing test, a critical or high finding, or a failed check sends work back, and a second round covers only what failed.
+4. **Pull request.** It opens a PR into your main branch with an explanation: what changed, why, how to check it yourself, and anything left open.
+5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking.
+
+Whenever it stops, its last message says exactly what it needs. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
+
+### Tickets
+
+Set intake to tickets in `/factory-initialize`, mark a small ticket ready on your board, then run:
+
+```text
+/factory-run
+```
+
+It works through every ready ticket, each in a fresh context. Questions, approvals and the PR link go back on the ticket itself. When someone answers there, `/factory-resume <id>` continues.
+
+### Watch it
+
+`/factory-board` opens a live board at `http://127.0.0.1:4870/`. Every item shows as a card moving through the stages; click one to see its files.
+
+### All commands
+
+| Command | What it does |
+| --- | --- |
+| `/factory` | What the factory can do here, and which command to use |
+| `/factory-initialize` | Set up the project (once) |
+| `/factory-card <request>` | One request, from intake to PR |
+| `/factory-run` | Every ready ticket from your board |
+| `/factory-approve <id>` | Approve a spec and its estimate |
+| `/factory-resume <id>` | Continue after answers, an approval or a raised budget |
+| `/factory-status [id]` | Where items stand and what each waits on |
+| `/factory-board` | Live board in your browser |
+| `/factory-reject <id> <reason>` | Drop an item; the reason goes back to its source |
+| `/factory-test <id> [--env name]` | Test an item again, or run post-deploy checks |
+| `/factory-ship <id> --env name` | Deploy, watch it come up, then test |
+| `/factory-rules [area or rule id]` | Show the project's standards |
+| `/factory-update` | Change standards, config or the factory, when you ask |
+| `/factory-feedback [id] <text>` | Record what went well or badly, for the next update |
+| `/factory-reinitialize` | Re-learn the codebase, keeping your decisions |
+| `/audit-test-coverage`, `/audit-ux`, `/audit-frontend`, `/audit-backend`, `/audit-security` | On-demand audits; findings can become requests |
+
+## Merging, budgets and safety
+
+- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default, security, payments, data and infra changes, and edits to dependencies, CI or migrations, always come to you.
+- **Budgets:** each spec carries an estimate. The factory warns at 100% of it and stops at 150%.
+- **Safety:** in Claude Code, a hook blocks force pushes, pushes to the main branch, `reset --hard`, other destructive git commands, and merges the factory hasn't cleared.
+- **Scope:** one request is one work item and one PR. Anything left open is listed as notes; the factory never starts follow-up work on its own.
+
+## Updating
+
+```bash
+claude plugin marketplace update gvs-factory-v2
+claude plugin update factory@gvs-factory-v2
+```
+
+Restart Claude Code afterwards. Your project's `.factory/` is kept as it is. To pick up new defaults or rules, run `/factory-update`.
+
+**Coming from 0.2.x**, which kept work items in `.factory/work/` in git? Ask your agent to run the engine's `migrate-state` command once in the project, and follow what it prints.
+
+## Uninstalling
+
+Run `claude plugin uninstall factory@gvs-factory-v2`. Delete `.factory/` from a project if you no longer want its standards and records.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| The first request's checks fail on code you didn't touch | The checks must pass on your main branch first. Fix the command with `/factory-update`, or fix the project |
+| "reads its commands from the base branch" | Commit and push `.factory/` to the main branch, then try again |
+| The board's port is taken | `/factory-board --port 4871` |
+| An item looks stuck | `/factory-status <id>` says what it waits on. Answer that, then `/factory-resume <id>` |
+| A command was blocked | The safety hook names the rule. The factory merges only what its merge policy cleared |
 
 ## How it works
 
-1. **Init.** `gvs-init` starts a new repository or onboards an existing one, beginning from a Next.js + Tailwind base template for web apps (or the closest approved shape for non-web repos), runs one focused interview round of up to 5 to 7 questions, and generates `docs/architecture-standards.md` and `docs/ui-standards.md` plus any other `docs/<topic>-standards.md`; the human approves the baseline before it is committed to `test`.
-2. **Brief and lane.** `gvs-brief` turns a request into a one-page brief with acceptance criteria and a "How to verify" line for each, and assigns a lane.
-   - **Fast lane:** copy edits, content updates, and small isolated fixes. Goes straight to build.
-   - **Full lane:** new features, pages, plugins, multi-file refactors, or anything touching architecture, UX patterns, or security. The human approves the brief, then `gvs-plan` breaks it into thin end-to-end slices against the repo's standards.
-3. **Build.** `gvs-build` builds on a branch off `test`, follows the approved patterns, and opens a pull request into `test`.
-4. **Independent review.** `gvs-review`, run by an agent that did not write the code, reviews the exact head commit in two passes: four specialist lenses (Requirements & Spec, Architecture & Standards/Patterns, UX & Visuals, Security & Privacy), then an Arbiter that keeps real defects and dismisses nitpicks. The verdict is posted as a comment on the GitHub pull request. At most three rounds, then the human decides.
-5. **Evals.** For plugin or agent-behavior changes, `gvs-eval` runs a bounded evaluation: one full run plus at most two fix rounds, with every failure tagged `product`, `test`, or `fixture`.
-6. **Ship to test.** `gvs-ship` squash-merges a reviewed pull request into `test`, prepares a short human-test checklist, enforces the work-in-progress cap, and appends one line to the factory run log.
-7. **Human check.** The human tries the change on `test` and is the only one who merges `test` into `main`.
-
-**Work-in-progress cap:** no new Full-lane work starts while two or more items are waiting on the human's hands-on test.
-
-Money, auth and permissions, deploys, database changes, messages to real people, new dependencies, public exposure and business decisions are always flagged for the human.
-
-The full process is in [`docs/process.md`](docs/process.md). Consuming repos also read [`docs/adopt.md`](docs/adopt.md).
-
-## The seven skills
-
-| Skill | When it is used |
-|---|---|
-| `gvs-init` | Starting a new repository or onboarding an existing one: from a Next.js + Tailwind base template (or the closest approved shape for non-web repos), one interview round of up to 5 to 7 questions, then generate `docs/architecture-standards.md`, `docs/ui-standards.md`, and any other `docs/<topic>-standards.md`, committed to `test` only after the human approves the baseline. |
-| `gvs-brief` | Starting a new feature, page, plugin, or fix: produce a concise brief with testable acceptance criteria and choose the Fast or Full lane. |
-| `gvs-plan` | Full-lane work after the brief is approved: break it into thin end-to-end slices while enforcing the repo's Architecture Standards & Patterns document. |
-| `gvs-build` | Implementing a planned slice or Fast-lane fix on a feature branch and opening a pull request into `test`. |
-| `gvs-review` | Running an independent two-pass code review (four specialist lenses, then Arbiter triage) on a pull request and posting the verdict as a GitHub PR comment. |
-| `gvs-eval` | Plugin or agent-behavior changes: run bounded model evaluations with root-cause failure tagging. |
-| `gvs-ship` | After a pull request passes review: merge into `test`, prepare a concise human-test checklist, enforce WIP limits, and log the run. |
-
-## Repo layout
-
-```
-.claude-plugin/           marketplace and plugin manifests
-.cursor-plugin/           Cursor plugin manifest
-skills/gvs-*/SKILL.md     the seven skills
-LICENSE
-NOTICE
-README.md
-AGENTS.md                 pointers to process, DoD, standards, and verify-local.sh
-docs/
-  process.md              the Software Factory v2 process: skills, lanes, standards, review, evals, ship, run log
-  adopt.md                entry point for consuming repos
-standards/
-  bot-architecture.md     one image per bot, Core packaging and security
-  readme-template.md      standard bot README
-  brand-and-style.md      brand tokens, diagrams, site/blog
-  ci-minutes.md           local verification and the little CI that remains
-  definition-of-done.md   when a change counts as done
-templates/
-  spec.md                 build spec with acceptance criteria and Verify lines
-  architect-handoff.md    earlier-version template, kept for reference
-  test-matrix.md          earlier-version template, kept for reference
-  lessons-log.md          lessons with disposition and approval
-  build-report.md         the builder's report, first line is the status
-  review.md               earlier-version review template, kept for reference
-  ready-to-merge.md       the short note the human reads before merging
-scripts/
-  verify-local.sh         runs all checks locally and prints the Local verification block
+```mermaid
+flowchart LR
+  I[Intake: accept, ask, reject] --> R[Readiness] --> S[Spec + estimate]
+  S -->|you approve| B[Build]
+  B --> G[Gate: scripted checks] --> T[Test, fresh context] --> V[Review, fresh context]
+  G -->|fail| B
+  T -->|failed row| B
+  V -->|critical or high| B
+  V --> P[PR on an up-to-date base] --> D[Decide: merge policy + approver]
+  D -->|policy allows| M[Merge]
+  D -->|otherwise| Q[One question for you]
 ```
 
-## Local verification
+The engine (`plugins/factory/scripts/factory.mjs`) moves an item only on evidence: an intake verdict, a gate that passed on the current code, test rows that pass, and a review with no critical or high findings.
 
-All validation runs locally before a merge to `test` (see [`standards/ci-minutes.md`](standards/ci-minutes.md)). From the root of the repo under test, on a clean tree at the commit you want to merge:
+Runs are kept small:
+- files carry the work between stages;
+- scripts run the checks, and agents read a short result;
+- each stage gets a model size from `config.yaml`;
+- each ticket gets a fresh context.
 
+See **Context discipline** in `plugins/factory/references/pipeline.md`.
+
+### Running it from a script, CI or another agent
+
+The factory decides the work. Whatever runs it (the harness) provides the tools and sessions, keeps the factory's state, opens the PR and merges. [`plugins/factory/HARNESS.md`](plugins/factory/HARNESS.md) is the contract. It covers:
+- `handoff <id> --json`, the record that says what an item needs next;
+- how answers, cost, delivery and merges come back;
+- `FACTORY_STATE_DIR`, which keeps state outside the project;
+- `FACTORY_REVISION_CMD`, for code that isn't in git.
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `.claude-plugin/marketplace.json` | Marketplace manifest |
+| `plugins/factory/` | The plugin: skills, agents, hooks, engine, templates |
+| `plugins/factory/HARNESS.md` | The harness contract |
+| `plugins/factory/references/` | Pipeline, stage guides, intake sources, audit report format |
+| `INSTALL.md` | Install steps for agents, including hosts without plugins |
+
+## Develop
+
+```bash
+npm test                         # engine and consistency tests
+claude plugin validate .         # manifest checks
 ```
-bash /path/to/gvs-factory/scripts/verify-local.sh            # auto-detects stacks in . and in subdirectories
-VERIFY_DIRS="frontend backend" bash scripts/verify-local.sh  # pick the directories yourself
-bash scripts/verify-local.sh --allow-missing                 # local debug only; not merge acceptance
-VERIFY_COMPOSE_TEST="curl -fsS localhost:8080/health" bash scripts/verify-local.sh  # compose up --wait, test, compose down -v
-VERIFY_E2E_CMD="npx playwright test" bash scripts/verify-local.sh                   # e2e tests (default when tests/e2e/ exists; against the stack if there is one)
-```
 
-It detects npm and Python projects, Dockerfiles (`docker build` + `trivy image`) and compose files, always runs gitleaks and Semgrep (`p/ci`, or `SEMGREP_CONFIG`), and prints a Markdown block to paste into the pull request. It exits non-zero if any check fails or the tree is dirty. gitleaks and Semgrep must run and pass; a missing scanner is a failure, not a skip.
-
-## Credits
-
-The process was inspired by public discussion of AI software factories. Gold Valley Solutions took ideas, not files. All documents here are original work.
-
-## License
-
-Apache License 2.0. See `LICENSE` and `NOTICE`.
+See `AGENTS.md` for conventions when changing the factory. Evaluations live in the private `gvs-factory-evals` repo.
