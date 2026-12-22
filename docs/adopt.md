@@ -58,10 +58,15 @@ shared_standards:
 ```markdown
 ## Software factory
 
-This repo uses the gvs-factory plugin (`factory@gvs-factory`). Its profile is `.factory/`:
+This repo uses the gvs-factory plugin (`factory@gvs-factory`). Start with `/factory-help`.
+If `.factory/` isn't here yet, run `/factory-initialize` first, with Gold Valley's answers from
+gvs-factory's `docs/adopt.md`. If the plugin isn't installed, stop and say so. Don't work around the
+factory's gates.
+
+The repo's factory profile is `.factory/`:
 - standards in `.factory/knowledge/`, with Gold Valley's shared standards in `.factory/knowledge/shared/`;
 - settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`.
 
 Change standards and settings only through `/factory-update`. Pull requests target `test`; only the
-human merges `test` into `main`. Start with `/factory-help`.
+human merges `test` into `main`.
 ```
