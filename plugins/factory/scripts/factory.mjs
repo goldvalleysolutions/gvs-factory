@@ -265,14 +265,37 @@ function list(v) {
     .filter((x) => x && x !== "none");
 }
 
-export function testRows(file) {
+// Result values a test row can carry. Only `fail` sends work back; `pre-existing` (also broken on the
+// base branch) and `open` (a non-blocking edge-case failure) go to the delivery notes and the backlog.
+export const TEST_RESULTS = ["pass", "fail", "pre-existing", "open"];
+
+function tableRows(file) {
   if (!fs.existsSync(file)) return [];
   return fs
     .readFileSync(file, "utf8")
     .split(/\r?\n/)
     .filter((l) => /^\|/.test(l) && !/^\|\s*-/.test(l))
-    .map((l) => l.split("|").slice(1, -1).map((c) => c.trim().toLowerCase()))
-    .filter((cells) => cells.some((c) => c === "pass" || c === "fail"));
+    .map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+}
+
+export function testRows(file) {
+  return tableRows(file)
+    .map((cells) => cells.map((c) => c.toLowerCase()))
+    .filter((cells) => cells.some((c) => TEST_RESULTS.includes(c)));
+}
+
+// IDs (first cell) of test rows marked fail.
+function failedRowIds(file) {
+  return tableRows(file)
+    .filter((cells) => cells.slice(1).some((c) => c.toLowerCase() === "fail"))
+    .map((cells) => cells[0]);
+}
+
+// IDs (first cell) of review findings with critical or high severity.
+function blockingFindingIds(file) {
+  return tableRows(file)
+    .filter((cells) => cells.slice(1).some((c) => ["critical", "high"].includes(c.toLowerCase())))
+    .map((cells) => cells[0]);
 }
 
 // ---- Git -------------------------------------------------------------------------
@@ -284,6 +307,10 @@ function git(cwd, ...args) {
 
 function isGitRepo(cwd) {
   return git(cwd, "rev-parse", "--is-inside-work-tree").out === "true";
+}
+
+function revision(cwd) {
+  return isGitRepo(cwd) ? git(cwd, "rev-parse", "HEAD").out : null;
 }
 
 function baseRef(cwd) {
@@ -384,6 +411,43 @@ function checkEvidence(s, stage, cwd) {
   }
 }
 
+// What a send-back to build is for: failed test rows, critical or high findings, or a failed gate.
+function reworkReason(s, cwd) {
+  const dir = workDir(s.id, cwd);
+  return {
+    items: s.stage === "test" || s.stage === "ship" ? failedRowIds(path.join(dir, "test-results.md")) : [],
+    findings: s.stage === "review" || s.stage === "ship" ? blockingFindingIds(path.join(dir, "review.md")) : [],
+    gate: s.gate?.result === "FAIL" ? s.gate.failedAt ?? "gate" : null,
+  };
+}
+
+// The scope of the current round. Round 1 covers everything; a rework round covers what sent it back
+// plus the files the rework has changed since it started.
+export function scope(id, cwd) {
+  const s = readState(id, cwd);
+  if (!s.rework || s.rework.round !== s.round) return { id, round: s.round ?? 0, full: true, items: [], findings: [], gate: null, changed: [] };
+  const r = s.rework;
+  let changed = [];
+  if (r.from && isGitRepo(cwd)) {
+    const d = git(cwd, "diff", "--name-only", r.from, "HEAD");
+    const u = git(cwd, "ls-files", "--others", "--exclude-standard");
+    changed = [...new Set([...d.out.split("\n"), ...u.out.split("\n")])].filter((f) => f && !isFactoryRecord(f));
+  }
+  return { id, round: s.round, full: false, from: r.from, items: r.items, findings: r.findings, gate: r.gate, granted: r.granted, changed };
+}
+
+export function formatScope(sc) {
+  if (sc.full) return `${sc.id} · round ${sc.round} · full scope: test every row and review the whole change`;
+  return [
+    `${sc.id} · rework round ${sc.round} (from ${String(sc.from ?? "?").slice(0, 7)})${sc.granted ? " · granted by the human" : ""}`,
+    `  failed rows to rerun: ${sc.items.join(", ") || "none"}`,
+    `  findings to close: ${sc.findings.join(", ") || "none"}`,
+    ...(sc.gate ? [`  gate check to fix: ${sc.gate}`] : []),
+    `  files the rework changed: ${sc.changed.join(", ") || "none yet"}`,
+    "  Rerun the failed rows and every row covering a changed file; carry the rest over. Review only the rework's diff.",
+  ].join("\n");
+}
+
 export function setStage(id, stage, { note } = {}, cwd) {
   if (!STAGES.includes(stage)) throw new Error(`Unknown stage ${stage}. Stages: ${STAGES.join(", ")}`);
   if (stage === "done") refuse(`use \`done ${id}\` to finish a work item`);
@@ -399,14 +463,24 @@ export function setStage(id, stage, { note } = {}, cwd) {
   }
   if (to > from + 1 && !(s.stage === "spec" && stage === "build")) refuse(`Can't jump from ${s.stage} to ${stage}`);
   if (to < from) {
-    // Going back: only test, review or ship may send work back to build, and that starts a new round.
+    // Going back: only test, review or ship may send work back to build, only on evidence that something
+    // blocks (or a round the human granted), and that starts a rework round scoped to what failed.
     if (stage !== "build" || !["test", "review", "ship"].includes(s.stage)) refuse(`Can't go back from ${s.stage} to ${stage}`);
-    const limit = Number(readConfig(cwd)?.pipeline?.review_rounds ?? 3);
+    const why = reworkReason(s, cwd);
+    if (!why.items.length && !why.findings.length && !why.gate && !s.reworkGranted)
+      refuse(
+        `nothing sends ${id} back to build: no failed test row, no critical or high finding, no failed gate. ` +
+          `Medium and low findings, pre-existing and open rows go in the explainer and the backlog. ` +
+          `Only the human can grant a round: \`answer ${id} <qid> <text> --grant-round\``,
+      );
+    const limit = Number(readConfig(cwd)?.pipeline?.review_rounds ?? 3) + (s.extraRounds ?? 0);
     if (s.round >= limit) {
       s.roundsExhausted = true;
       writeState(s, cwd);
       refuse(`round ${s.round} of ${limit} used; ask the human (\`ask ${id} …\`) or \`fail ${id} <reason>\``);
     }
+    s.rework = { round: (s.round ?? 0) + 1, from: revision(cwd), ...why, granted: !!s.reworkGranted, at: now() };
+    s.reworkGranted = false;
   } else if (to > from) checkEvidence(s, stage, cwd);
   if (stage === "build" && (to < from || !s.round)) s.round = (s.round ?? 0) + 1;
   s.stage = stage;
@@ -427,7 +501,7 @@ export function ask(id, question, { choices } = {}, cwd) {
   return { state: s, qid, code: EXIT.waiting };
 }
 
-export function answer(id, qid, text, cwd) {
+export function answer(id, qid, text, { grantRound = false } = {}, cwd) {
   const s = readState(id, cwd);
   const q = s.questions.find((x) => x.id === qid);
   if (!q) throw new Error(`No question ${qid}`);
@@ -435,10 +509,13 @@ export function answer(id, qid, text, cwd) {
   q.answeredAt = now();
   fs.appendFileSync(path.join(workDir(id, cwd), "answers.md"), `\n## ${qid}\n\n${text}\n`);
   if (s.questions.every((x) => x.answer !== null) && s.status === "waiting") s.status = "running";
-  // A human answer after the round limit grants a fresh set of rounds.
-  if (s.roundsExhausted) {
-    s.round = 0;
-    s.roundsExhausted = false;
+  // Only an answer that asks for another round grants one: exactly one, past the limit if it was reached.
+  if (grantRound) {
+    s.reworkGranted = true;
+    if (s.roundsExhausted) {
+      s.extraRounds = (s.extraRounds ?? 0) + 1;
+      s.roundsExhausted = false;
+    }
   }
   writeState(s, cwd);
   return { state: s, code: EXIT.ok };
@@ -754,6 +831,33 @@ export function waitingOn(s) {
   return null;
 }
 
+// What the item needs from the harness right now, as data, so a harness never has to read prose.
+export function handoff(id, cwd) {
+  const s = readState(id, cwd);
+  const open = (s.questions ?? []).filter((q) => q.answer === null);
+  let needs = "nothing";
+  let next = `/factory-resume ${id}`;
+  if (s.status === "done") (needs = "nothing"), (next = null);
+  else if (s.status === "rejected" || s.status === "failed") (needs = "nothing"), (next = null);
+  else if (s.status === "waiting-approval") (needs = "approval"), (next = `/factory-approve ${id}`);
+  else if (s.status === "budget-stop") needs = "budget";
+  else if (open.length) needs = "answers";
+  else if (waitingOn(s) === "your merge") needs = "merge";
+  return {
+    id,
+    title: s.title,
+    source: s.source,
+    stage: s.stage,
+    status: s.status,
+    round: s.round ?? 0,
+    needs,
+    questions: open.map((q) => ({ id: q.id, question: q.question, choices: q.choices ?? [] })),
+    pr: s.pr ?? null,
+    waitingOn: waitingOn(s),
+    next,
+  };
+}
+
 export function formatStatus(s, { brief = false } = {}) {
   const b = s.budget;
   const wait = waitingOn(s);
@@ -856,8 +960,29 @@ const BLOCKED = [
   [/\bgh\s+pr\s+merge\b/, "merging outside the engine (use `merge`, which checks the merge policy)"],
 ];
 
+// The separate commands in a shell line, without heredoc bodies, so a flag on one command (`gh api -f`)
+// or text quoted in a heredoc never counts against another command.
+export function commandSegments(command) {
+  const kept = [];
+  let end = null;
+  for (const line of String(command).split("\n")) {
+    if (end) {
+      if (line.trim() === end) end = null;
+      continue;
+    }
+    kept.push(line);
+    const m = line.match(/<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/);
+    if (m) end = m[1];
+  }
+  return kept
+    .join("\n")
+    .split(/&&|\|\||[;|\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 export function guard(command) {
-  for (const [re, why] of BLOCKED) if (re.test(command)) return { blocked: true, why };
+  for (const seg of commandSegments(command)) for (const [re, why] of BLOCKED) if (re.test(seg)) return { blocked: true, why };
   return { blocked: false };
 }
 
@@ -908,7 +1033,17 @@ async function main(argv) {
     case "ask":
       return out(ask(rest[0], rest.slice(1).join(" "), { choices: flags.choices ? String(flags.choices).split("|") : [] }));
     case "answer":
-      return out(answer(rest[0], rest[1], rest.slice(2).join(" ")));
+      return out(answer(rest[0], rest[1], rest.slice(2).join(" "), { grantRound: !!flags["grant-round"] }));
+    case "scope": {
+      const sc = scope(rest[0]);
+      console.log(flags.json ? JSON.stringify(sc, null, 2) : formatScope(sc));
+      return 0;
+    }
+    case "handoff": {
+      const h = handoff(rest[0]);
+      console.log(flags.json ? JSON.stringify(h, null, 2) : `${h.id} · ${h.stage} · ${h.status} · needs ${h.needs}${h.next ? ` · next ${h.next}` : ""}`);
+      return 0;
+    }
     case "approve":
       return out(approve(rest[0]));
     case "spend":
@@ -948,7 +1083,7 @@ async function main(argv) {
       return 0;
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|new|stage|status|ask|answer|approve|spend|raise|gate|pr|decide|merge|reject|done|fail|board|guard|telemetry> ...",
+        "Usage: factory.mjs <init-profile|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|pr|decide|merge|reject|done|fail|board|guard|telemetry> ...",
       );
       return 1;
   }

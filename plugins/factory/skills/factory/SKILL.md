@@ -7,8 +7,9 @@ disable-model-invocation: true
 # Factory
 
 1. If `.factory/config.yaml` doesn't exist, say the project isn't set up and offer `/factory-initialize`. Stop.
-2. Run `node <plugin-root>/scripts/factory.mjs status --brief` (plugin root: two folders above this skill's base directory).
-3. Show, briefly:
+2. Whoever runs the factory (this session, a script, CI) follows `<plugin-root>/HARNESS.md`: it says what the harness does and what the factory does.
+3. Run `node <plugin-root>/scripts/factory.mjs status --brief` (plugin root: two folders above this skill's base directory).
+4. Show, briefly:
    - open work items and what each is waiting on;
    - the commands below, one line each.
 

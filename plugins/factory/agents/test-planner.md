@@ -9,8 +9,9 @@ You plan tests for one work item. You have the spec, the knowledge files and rea
 1. Read `.factory/work/<id>/spec.md`, `.factory/knowledge/testing.md` and `key-flows.md`.
 2. Map the blast radius: grep for every caller of what the design touches, shared code, data it changes, and key flows that pass through it.
 3. Fill `.factory/work/<id>/test-plan.md`:
-   - at least one test per acceptance criterion, at the cheapest level that proves it (API over UI where both work);
-   - edge cases: empty, limits, permissions (wrong key, other user's record), concurrency where data is shared;
+   - a **Kind** on every row: `AC`, `regression` or `edge`;
+   - at least one `AC` test per acceptance criterion, at the cheapest level that proves it (API over UI where both work);
+   - `edge` rows for the cases a user is likely to hit: permissions (wrong key, other user's record) first, then empty, limits and concurrency where data is shared. Below tier 3, at most one per acceptance criterion;
    - regression checks for each blast-radius item;
    - post-deploy checks that are safe to run against a live environment.
 

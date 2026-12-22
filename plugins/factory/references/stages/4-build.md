@@ -11,6 +11,6 @@ Goal: the spec, implemented the project's way, with a passing gate.
    - Exit 0: copy its table into **Checks at hand-off** in `run-report.md`.
    - Exit 12: read only `gate-r<N>.md` (the failing check and the end of its output), fix, commit, and run the gate again. Open `gate-r<N>.log` only when those lines aren't enough.
    - A protected-path failure means the branch changed factory config or knowledge. Revert those changes; standards change through `/factory-update` on the base branch.
-7. When sent back from test or review, read only the failing rows or the critical and high findings, fix them, and gate again.
+7. When sent back from test or review, run `scope <id>`, read only the rows and findings it lists, fix those and nothing else, and gate again. Improvements you notice on the way go to `work/backlog.md`.
 
 **Done when** the gate passes for the current commit. Then `spend`, then `stage <id> test`. The engine refuses the move without a passing gate.

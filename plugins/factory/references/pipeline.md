@@ -30,7 +30,11 @@ Raise the tier when blast radius turns out bigger than it looked. Lowering it ne
 
 ## Rounds
 
-A round is one build → gate → test → review pass. Sending work back to build starts the next round. After `pipeline.review_rounds` (default 3) the engine refuses another; ask the human with `ask`, and their answer grants a fresh set of rounds.
+A round is one build → gate → test → review pass. Round 1 tests every row and reviews the whole change. Only evidence sends work back to build: a `fail` test row, a critical or high finding, or a failed gate. The engine refuses a send-back without one, and records what the rework is for.
+
+A rework round is scoped: `scope <id>` lists the failed rows, the findings to close and the files the rework changed. The tester reruns the failed rows and every row that covers a changed file, and carries the rest over; the reviewer checks the listed findings are closed and reviews only the rework's diff. The gate still runs every check on the final commit.
+
+After `pipeline.review_rounds` rounds (default 3: one full round and two rework rounds) the engine refuses another. Ask the human with `ask`. Only an answer that asks for another round grants one, and exactly one: record it with `answer <id> <qid> <text> --grant-round`.
 
 ## Spend
 

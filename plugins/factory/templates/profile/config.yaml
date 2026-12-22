@@ -44,7 +44,7 @@ design:
 pipeline:
   profile: fast       # fast: one session with a context reset before test; strict: separate agents per stage
   base_branch: main   # the gate reads its commands from this branch, so a branch can't change its own checks
-  review_rounds: 3    # build rounds before the factory stops and asks you
+  review_rounds: 3    # rounds before the factory stops and asks you: one full round, then rework rounds scoped to what failed
   branch_prefix: factory/
   pr: true            # open a PR at the end; false keeps the branch local
   auto_approve_tier0: false   # true lets tier-0 items approve their own one-paragraph spec

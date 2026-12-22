@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Initialize
 
-The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two folders above this skill's base directory.
+The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two folders above this skill's base directory. `<plugin-root>/HARNESS.md` says what the harness running the factory is responsible for; check the tools it lists (version control, the intake source's connector or CLI) are there.
 
 ## 1. Existing setup
 

@@ -57,6 +57,8 @@ This project uses gvs-factory-v2. Its profile is `.factory/`: standards in `.fac
 settings in `.factory/config.yaml` and `.factory/merge-policy.yaml`, work items in `.factory/work/`.
 Change standards and settings only through `/factory-update`. The factory's engine is
 `node <plugin-root>/scripts/factory.mjs`; its board is `node <plugin-root>/scripts/factory.mjs board`.
+Whatever runs the factory (this agent, a script, CI) follows `<plugin-root>/HARNESS.md`: what the
+harness provides, and `handoff <id> --json` for what each work item needs next.
 ```
 
 Write the real plugin root in place of `<plugin-root>` for hosts without plugins.

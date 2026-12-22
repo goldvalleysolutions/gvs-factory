@@ -12,9 +12,11 @@ Written by the test planner without the developer's context. Every acceptance cr
 
 ## Tests
 
-| ID | Covers | Level | Case | Expected |
-| --- | --- | --- | --- | --- |
-| T1 | AC1 | api |  |  |
+| ID | Kind | Covers | Level | Case | Expected |
+| --- | --- | --- | --- | --- | --- |
+| T1 | AC | AC1 | api |  |  |
+
+<!-- Kind: AC, regression or edge. Below tier 3, at most one edge row per acceptance criterion. -->
 
 ## Edge cases
 

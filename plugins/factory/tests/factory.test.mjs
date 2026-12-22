@@ -136,19 +136,74 @@ test("a work item walks the pipeline only on evidence", () => {
   assert.equal(f.done("c1", { pr: "https://github.com/o/r/pull/1" }, cwd).state.status, "done");
 });
 
-test("review rounds are capped, and a human answer grants more", () => {
+const failing = (cwd, id, rows) =>
+  write(cwd, `.factory/work/${id}/test-results.md`, `| ID | Result | Evidence |\n| --- | --- | --- |\n${rows.map(([r, v]) => `| ${r} | ${v} | x |`).join("\n")}\n`);
+
+test("review rounds are capped, and only a granted round goes past the cap, one at a time", () => {
   const cwd = repo();
   toBuild(cwd, "c1");
   f.gate("c1", {}, cwd);
   f.setStage("c1", "test", {}, cwd);
+  failing(cwd, "c1", [["T3", "fail"]]);
   f.setStage("c1", "build", {}, cwd);
   f.gate("c1", {}, cwd);
   f.setStage("c1", "test", {}, cwd);
   assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
   f.ask("c1", "Two rounds failed on T3. Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
-  f.answer("c1", "Q1", "One more round", cwd);
+  // An answer that doesn't ask for a round grants nothing.
+  f.answer("c1", "Q1", "Use your judgement", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  f.ask("c1", "Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
+  f.answer("c1", "Q2", "One more round", { grantRound: true }, cwd);
   f.setStage("c1", "build", {}, cwd);
-  assert.equal(f.readState("c1", cwd).round, 1);
+  assert.equal(f.readState("c1", cwd).round, 3);
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 3 of 3/);
+});
+
+test("only blocking evidence sends work back, and a rework round is scoped to it", () => {
+  const cwd = repo();
+  toBuild(cwd, "c1");
+  write(cwd, "app.js", "export const a = 2;\n");
+  write(cwd, "other.js", "export const b = 1;\n");
+  commitAll(cwd, "AC1");
+  f.gate("c1", {}, cwd);
+  f.setStage("c1", "test", {}, cwd);
+  assert.equal(f.scope("c1", cwd).full, true);
+  // Pre-existing and open rows don't block and don't send work back.
+  failing(cwd, "c1", [["T1", "pass"], ["E1", "pre-existing"], ["E2", "open"]]);
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /nothing sends c1 back/);
+  commitAll(cwd, "results");
+  f.setStage("c1", "review", {}, cwd);
+  // Medium findings don't send work back; a high one does, and the round records which.
+  write(cwd, ".factory/work/c1/review.md", "CRITICAL: 0\nHIGH: 0\nMEDIUM: 1\nLOW: 0\n\n## Findings\n| ID | Severity | Pass |\n| --- | --- | --- |\n| R1 | medium | ux |\n");
+  assert.throws(() => f.setStage("c1", "build", {}, cwd), /nothing sends c1 back/);
+  write(cwd, ".factory/work/c1/review.md", "CRITICAL: 0\nHIGH: 1\nMEDIUM: 1\nLOW: 0\n\n## Findings\n| ID | Severity | Pass |\n| --- | --- | --- |\n| R1 | medium | ux |\n| R2 | high | security |\n");
+  f.setStage("c1", "build", {}, cwd);
+  write(cwd, "app.js", "export const a = 3;\n");
+  commitAll(cwd, "fix R2");
+  const sc = f.scope("c1", cwd);
+  assert.equal(sc.full, false);
+  assert.equal(sc.round, 2);
+  assert.deepEqual(sc.findings, ["R2"]);
+  assert.deepEqual(sc.changed, ["app.js"]);
+  assert.match(f.formatScope(sc), /files the rework changed: app\.js/);
+});
+
+test("handoff tells the harness what the item needs, as data", () => {
+  const cwd = repo();
+  f.newItem("h1", "Title", { tier: 1 }, cwd);
+  assert.equal(f.handoff("h1", cwd).needs, "nothing");
+  f.ask("h1", "Which list?", { choices: ["A", "B"] }, cwd);
+  const h = f.handoff("h1", cwd);
+  assert.equal(h.needs, "answers");
+  assert.deepEqual(h.questions, [{ id: "Q1", question: "Which list?", choices: ["A", "B"] }]);
+  f.answer("h1", "Q1", "A", {}, cwd);
+  accept(cwd, "h1");
+  for (const st of ["readiness", "spec", "build"]) f.setStage("h1", st, {}, cwd);
+  assert.equal(f.handoff("h1", cwd).needs, "approval");
+  assert.equal(f.handoff("h1", cwd).next, "/factory-approve h1");
 });
 
 test("the gate fails on red checks, dirty trees and protected paths, and runs the base branch's checks", () => {
@@ -196,6 +251,7 @@ test("the gate's verdict survives work-file commits but not code changes", () =>
   write(cwd, ".factory/work/c1/run-report.md", "notes");
   commitAll(cwd, "notes");
   f.setStage("c1", "test", {}, cwd);
+  failing(cwd, "c1", [["T1", "fail"]]);
   f.setStage("c1", "build", {}, cwd);
   f.gate("c1", {}, cwd);
   write(cwd, "app.js", "changed");
@@ -232,7 +288,7 @@ test("decide escalates by policy, passes a clean low-tier item, and a human yes 
   f.setPr("c1", "https://github.com/o/r/pull/9", clean);
   await assert.rejects(f.merge("c1", { human: true }, clean), /no answer/);
   f.ask("c1", "Merge PR 9?", { choices: ["Merge", "Not yet"] }, clean);
-  f.answer("c1", "Q1", "Merge", clean);
+  f.answer("c1", "Q1", "Merge", {}, clean);
   // Past the human check, the merge needs the branch pushed; this repo has no origin.
   await assert.rejects(f.merge("c1", { human: true }, clean), /isn't pushed/);
   assert.match(fs.readFileSync(path.join(clean, ".factory/work/c1/policy-check.md"), "utf8"), /^RULES: PASS/);
@@ -259,9 +315,9 @@ test("questions put the item in waiting until all are answered", () => {
   const a = f.ask("q", "Which layout?", { choices: ["stack", "scroll"] }, cwd);
   assert.equal(a.code, f.EXIT.waiting);
   f.ask("q", "Size?", {}, cwd);
-  f.answer("q", "Q1", "stack", cwd);
+  f.answer("q", "Q1", "stack", {}, cwd);
   assert.equal(f.readState("q", cwd).status, "waiting");
-  f.answer("q", "Q2", "44px", cwd);
+  f.answer("q", "Q2", "44px", {}, cwd);
   assert.equal(f.readState("q", cwd).status, "running");
   assert.match(fs.readFileSync(path.join(cwd, ".factory/work/q/questions.md"), "utf8"), /Or write your own answer/);
 });
@@ -318,6 +374,10 @@ test("guardrails", () => {
     assert.equal(f.guard(c).blocked, true, c);
   for (const c of ["git push origin factory/card-1", "git push -u origin feat/x", "git reset HEAD file", "git status", "rm -rf node_modules", "gh pr create"])
     assert.equal(f.guard(c).blocked, false, c);
+  // Each command is checked on its own, and heredoc bodies are text, not commands.
+  for (const c of ["gh api repos/o/r/pulls -f title=x && git push -u origin feat/x", "cat > notes.md <<'EOF'\ngit push --force\nEOF\ngit status"])
+    assert.equal(f.guard(c).blocked, false, c);
+  for (const c of ["git status && git push -f origin feat/x", "echo hi; git reset --hard"]) assert.equal(f.guard(c).blocked, true, c);
 });
 
 test("CLI exit codes follow the host contract", () => {
@@ -367,7 +427,7 @@ test("plugin files are consistent", () => {
   const engine = fs.readFileSync(path.join(root, "scripts/factory.mjs"), "utf8");
   const docs = [
     ...fs.readdirSync(path.join(root, "references/stages")).map((x) => path.join(root, "references/stages", x)),
-    path.join(root, "references/host-contract.md"),
+    path.join(root, "HARNESS.md"),
     path.join(root, "references/pipeline.md"),
     ...skills.map((x) => path.join(root, "skills", x, "SKILL.md")),
   ];

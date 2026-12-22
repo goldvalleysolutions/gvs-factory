@@ -65,6 +65,10 @@ You're needed at a few points only: answering readiness questions (as a form wit
 
 `/factory-board` serves a live board from `.factory/board.json`, which the engine rewrites on every change, whichever host is running.
 
+### Running it from a harness
+
+The factory decides the work; whatever runs it (an agent session, a script, CI) provides the tools, sessions, storage and delivery. [`plugins/factory/HARNESS.md`](plugins/factory/HARNESS.md) is the contract: who does what, the `handoff <id> --json` record that says what an item needs next, how answers, cost and delivery come back, and which parts are still moving out of the engine.
+
 ### Keeping runs small
 
 Runs are built to fit inside a plan's limits: files carry the work between stages, scripts run the checks and agents read a short result, each stage gets a model size from `config.yaml`, small items skip the test planner and the skeptic, and `/factory-run` gives every item a fresh context. See **Context discipline** in `plugins/factory/references/pipeline.md`.
@@ -75,7 +79,8 @@ Runs are built to fit inside a plan's limits: files carry the work between stage
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest |
 | `plugins/factory/` | The plugin: skills, agents, hooks, engine script, templates |
-| `plugins/factory/references/` | Pipeline, stage guides, host contract, audit report format |
+| `plugins/factory/HARNESS.md` | The harness contract: what the factory does, what whatever runs it does, and how they talk |
+| `plugins/factory/references/` | Pipeline, stage guides, intake sources, audit report format |
 
 ## Develop
 

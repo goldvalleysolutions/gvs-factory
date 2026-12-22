@@ -6,5 +6,6 @@
 - Self-contained: every skill, agent, template and script the factory uses lives in `plugins/factory/`. No other plugin is required; external tools are optional and detected at initialize.
 - Nothing project-specific goes in this repo. Project knowledge belongs in that project's `.factory/`.
 - Host-neutral: refer to "the host's form tool", "the host's Figma MCP", never one product's tool names except as an example.
+- The factory/harness boundary is `plugins/factory/HARNESS.md`. The factory decides the work and says what it needs as data (`handoff`); the harness owns tools, sessions, storage, delivery and merging. A change that moves a responsibility across that line updates HARNESS.md, including its **Where the engine is today** table.
 - Evaluations live in the private `gvs-factory-evals` repo, never here: anyone who installs this plugin downloads this whole repo.
 - Run `npm test` and `claude plugin validate .` before committing.
