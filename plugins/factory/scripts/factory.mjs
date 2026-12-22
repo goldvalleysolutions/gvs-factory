@@ -878,6 +878,9 @@ export function merge(id, { human = false } = {}, cwd) {
   return { state: s, code: EXIT.ok, message: `Cleared to merge ${s.pr} (${s.mergeApproved.method}). The harness merges it, then \`merged ${id}\`.` };
 }
 
+export const DONE_NOTE =
+  "The work item is done and ends here. Report the result and anything left open as notes. Offer no follow-up and start nothing new until the human asks for it.";
+
 // The harness reports the delivery merged, whoever merged it.
 export function merged(id, cwd) {
   const s = readState(id, cwd);
@@ -888,7 +891,7 @@ export function merged(id, cwd) {
   s.status = "done";
   s.history.push({ at: now(), stage: "done", note: `merged ${s.pr}` });
   writeState(s, cwd);
-  return { state: s, code: EXIT.ok, message: `Merged ${s.pr}` };
+  return { state: s, code: EXIT.ok, message: `Merged ${s.pr}. ${DONE_NOTE}` };
 }
 
 // Approved merges the guard lets through: the harness merges exactly what the engine cleared.
@@ -917,7 +920,7 @@ export function done(id, { pr } = {}, cwd) {
   if (pr) s.pr = pr;
   s.history.push({ at: now(), stage: "done" });
   writeState(s, cwd);
-  return { state: s, code: EXIT.ok };
+  return { state: s, code: EXIT.ok, message: DONE_NOTE };
 }
 
 export function reject(id, reason, cwd) {

@@ -12,6 +12,10 @@ Seven stages. Each stage has its own guide in `stages/`. Read only the guide for
 | 6 | Review | `stages/6-review.md` | `review.md` shows 0 critical and 0 high, and the gate still holds |
 | 7 | Ship | `stages/7-ship.md` | a synced gate passes, then the merge policy merges or asks you |
 
+## Scope: done means done
+
+One request, one work item, one delivery. The request is the whole scope. When the item reaches `done`, the factory stops. Findings left open are notes in the explainer and `work/backlog.md`, and lessons wait in `work/knowledge-proposals.md`. Nothing else is delivered, filed as ready, offered or started. The factory runs again only when the human asks for new work in their own words. The ship guide's **After done** has the steps.
+
 ## Tiers
 
 | Tier | Example | Floor |

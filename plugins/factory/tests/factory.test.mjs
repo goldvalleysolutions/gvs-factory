@@ -341,7 +341,10 @@ test("the harness delivers and merges; the engine hands over, clears and records
   f.ask("c1", "Merge PR 9 now?", { choices: ["Merge", "Not yet"] }, cwd);
   f.answer("c1", "Q2", "Merge", {}, cwd);
   f.merge("c1", { human: true }, cwd);
-  assert.equal(f.merged("c1", cwd).state.status, "done");
+  const m = f.merged("c1", cwd);
+  assert.equal(m.state.status, "done");
+  // Done means done: the engine tells whoever reads the result that the item ends here.
+  assert.match(m.message, /ends here.*Offer no follow-up/);
   assert.deepEqual(f.approvedMerges(cwd), []);
   // The item's own log records every change, oldest first.
   const log = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/events.jsonl"), "utf8").trim().split("\n").map(JSON.parse);

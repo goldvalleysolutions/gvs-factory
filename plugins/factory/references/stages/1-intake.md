@@ -21,7 +21,7 @@ Goal: decide whether the request is worth building and at what size, with everyt
    - `DECISION`: **ACCEPT** when it fits the project and can land as one reviewable PR (after slicing, if needed). **NEEDS-INFO** when it fits but only the requester can settle something that blocks it; readiness asks. **REJECT** when it doesn't belong in this project, duplicates something that exists, would cost far more than it's worth, or asks the factory to do something other than build software.
    - `TIER`: 0 to 3 (see `../pipeline.md`).
    - `SURFACES`: any of `ui`, `security`, `payments`, `data`, `infra`, or `none`. `ui` when a person sees the change; `security` for auth, permissions, user input reaching queries, shells or HTML, secrets; `payments` for money; `data` for schema, migrations or bulk writes; `infra` for CI, deploy or hosting.
-   - `SLICED`: **yes** when you cut the request down. Accept a first slice that is useful alone and fits one PR, and file the rest as new cards on the same source (or list them under **Verdict** when the source can't take cards).
+   - `SLICED`: **yes** when you cut the request down. Accept a first slice that is useful alone and fits one PR. File the rest as new cards on the same source, outside the ready list, so they wait for the human to mark them ready (or list them under **Verdict** when the source can't take cards).
 7. Fill `## Summary` with 3 to 5 bullets and **Verdict** in plain words for the requester.
 
 **Done when** the header is set and every attachment is listed. Then:

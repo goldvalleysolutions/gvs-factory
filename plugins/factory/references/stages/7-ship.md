@@ -15,9 +15,19 @@ The factory decides and records. The harness delivers and merges with whatever t
    - Otherwise ask the human with `ask <id> "<the exact decision>" --choices "<a>|<b>|<c>"`, taken from **For the human** in `decision.md` and the reasons in `policy-check.md`. In `advise` mode with everything passing, ask simply: "Merge <reference>?" with choices "Merge" and "Not yet". The engine exits 10; the harness relays it.
    - When the human answers yes to merging (by form, chat or a ticket comment you were told to watch), record it with `answer`, then `merge <id> --human`. The engine clears it only with an answer recorded after the latest `decide`, and only on a synced gate that still holds. The harness merges, then `merged <id>`. Any other answer: act on it (another build round, `reject`, or leave the delivery with them).
 8. Update the source on the channel the request came in on: comment on the Trello card with the delivery link, the explainer summary and any open question, and move it to the review list; or update the Obsidian board; or reply in chat.
-9. Leftovers: open findings, `pre-existing` and `open` test rows and follow-up ideas go in `work/backlog.md`, and in the update to the source as suggested follow-ups. Lessons about this project go in `work/knowledge-proposals.md`, for the next scheduled `/factory-update`. Don't offer to start any of them: the hand-off ends with what the human must decide about this item, and nothing else.
+9. Leftovers: open findings, `pre-existing` and `open` test rows and follow-up ideas go in `work/backlog.md`, and in the update to the source as notes. Lessons about this project go in `work/knowledge-proposals.md`, for the next scheduled `/factory-update`. Don't offer to start any of them: the hand-off ends with what the human must decide about this item, and nothing else.
 10. The item ends with `merged <id>` when it was merged (by the factory's clearance or by the human, reported by the harness), or with `done <id>` once the human has the delivery and the factory won't merge it.
+
+## After done
+
+The item ends at `done`. Report the result in a few lines: the delivery, what changed, and **Left open** as notes. Then stop:
+
+- Offer no follow-up, and give no command or card text for one.
+- Don't offer `/factory-update`, `/factory-feedback` or an audit.
+- Deliver nothing more for this item.
+
+New work starts only when the human asks for it in their own words: a new `/factory-card`, a ticket they mark ready, or `/factory-update`. A yes to this item's merge question is not such an ask.
 
 Deploying is separate: `/factory-ship <id> --env <name>`.
 
-**Done when** the delivery is merged or waits on the human with one clear question, the explainer is final, and the engine shows done or waiting.
+**Done when** the delivery is merged or waits on the human with one clear question about it, the explainer is final, and the engine shows done or waiting.

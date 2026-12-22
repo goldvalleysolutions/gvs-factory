@@ -57,7 +57,7 @@ and replies with one line: its four counts.
 ## Outcome
 
 - Critical or high open: back to build with the findings (`stage <id> build`). At `pipeline.review_rounds` the engine refuses another round: ask the human with `ask`, giving the open findings as choices (fix anyway, accept the risk, drop the item).
-- Medium and low: never a reason for another round; the engine refuses one. List them in the explainer under **Left open** and in `work/backlog.md`.
+- Medium and low: never a reason for another round; the engine refuses one. List them in the explainer under **Left open** and in `work/backlog.md`, as notes. A finding never becomes a new work item or delivery on the factory's own initiative.
 
 A pattern seen three or more times with no rule becomes a proposal in `work/knowledge-proposals.md`, never a direct edit to knowledge.
 

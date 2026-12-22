@@ -11,4 +11,4 @@ argument-hint: "[area | rule id]"
 - An area: every rule in that file, grouped by level.
 - A rule ID: the rule, its example, its source, and where the code follows or breaks it (grep).
 
-Offer `/factory-update` to change anything.
+Changes go through `/factory-update` when the human asks for one.

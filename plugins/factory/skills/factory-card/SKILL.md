@@ -14,6 +14,7 @@ The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two f
 3. If a work item for it already exists, behave as `/factory-resume <id>`.
 4. Otherwise run the stages in order. At each stage, read only that stage's guide in `<plugin-root>/references/stages/`, follow it to its **Done when**, then move on with the engine. When the engine refuses a move, its message says what's missing: fix that, never work around it.
 5. After approval, start the build from files: where the host can start a fresh agent, give it only the work-item path and the build guide.
-6. Stop on exit 10 (questions), 11 (budget) or 20 (approval) and tell the human exactly what's needed and the command to continue. Exit 12 means back to build.
+6. Stop on exit 10 (questions), 11 (budget) or 20 (approval) and tell the human exactly what's needed and the command to continue this item. Exit 12 means back to build.
+7. At `done`, follow **After done** in the ship guide: report, then stop. The request you were given is the whole scope.
 
-**Done when** the engine shows the item as done, rejected, or stopped with a clear ask.
+**Done when** the engine shows the item as done, rejected, or stopped with a clear ask about this item.
