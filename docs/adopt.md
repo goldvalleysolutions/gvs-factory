@@ -43,7 +43,63 @@ shared_standards:
 
 `/factory-reinitialize` refreshes them when the standards change, and shows you what changed before anything is replaced.
 
-- **Gate commands:** the repo's own checks, which `standards/ci-minutes.md` asks you to run locally. For a bot, that's typically `make lint`, `make test`, `make audit`, `make secrets`, `make smoke` and the Playwright suite as `commands.e2e`. The gate runs them on the exact commit and writes the table that the pull request carries. `scripts/verify-local.sh` is still here for work done outside the factory.
+- **Gate commands:** the repo's own checks, which `standards/ci-minutes.md` asks you to run locally. The gate runs exactly these eight command keys, in this order:
+
+  1. `install` – dependency install (e.g. `npm ci`)
+  2. `lint` – linters (e.g. `npm run lint`)
+  3. `typecheck` – type checking (e.g. `npm run typecheck`)
+  4. `test` – unit/integration tests (e.g. `npm test`)
+  5. `e2e` – Playwright end-to-end tests (runs while compose is up if set)
+  6. `build` – production build (e.g. `npm run build`)
+  7. `audit` – dependency audit (e.g. `npm audit --audit-level=high`)
+  8. `secrets` – gitleaks secret scan (e.g. `gitleaks detect --no-banner`)
+
+  Other keys are **rejected** by the gate. Fold any extra checks (semgrep, smoke, shellcheck, coverage) into one of these—typically `build` for a smoke check or `lint` for static analysis. `scripts/verify-local.sh` is still here for work done outside the factory.
+
+### Gold Valley intake defaults (when an agent cannot ask)
+
+When initializing a Gold Valley repo and the agent cannot ask the user (unattended run, no form support), use these defaults:
+
+- **Intake mode:** `manual` (requests come through chat or `/factory-card`)
+- **Merge mode:** `advise` (the factory checks everything, the human merges)
+- **Base branch:** `test`
+- **Tier 0 auto-approve:** `false` (the human approves every spec)
+- **WIP limit:** `2`
+
+### Bot repos: setup recipe for clean checkouts
+
+Bot repos run Playwright e2e tests that may clone Core into `.e2e/core/`. This creates a dependency order problem: lint commands that check Core imports fail on a clean checkout because `.e2e/core/` only exists after e2e setup runs.
+
+To fix this, the gate must run commands in the documented order: `install`, `lint`, `typecheck`, `test`, `e2e`, `build`, `audit`, `secrets`. If lint needs files that only e2e creates, do one of:
+
+1. **Preferred:** Make lint skip or mock Core imports when `.e2e/core/` is missing. The lint command must pass on a clean checkout.
+2. **Alternative:** Set the bot's gate to match `scripts/verify-local.sh` with `GVS_E2E_REQUIRED=1`, which runs e2e setup before lint. This keeps the gate and the script in sync.
+
+For gitleaks, keep the default rules and add an allowlist for `.e2e/`:
+
+```toml
+# .gitleaks.toml
+[extend]
+useDefault = true
+
+[allowlist]
+paths = [
+  '''\.e2e/'''
+]
+```
+
+This keeps the default secret detection rules and allows the `.e2e/` directory (which is gitignored and may contain cloned Core with its own test fixtures).
+
+### Pinning: one factory commit for plugin and standards
+
+Setup agents must import the plugin AND shared standards from the same pinned factory commit. Mixing versions causes drift: v1.0.0 plugin code with later standards breaks.
+
+When running `/factory-initialize`:
+1. Record the factory commit you are using (e.g. `v1.0.0` or a commit SHA).
+2. Use that same commit for `shared_standards.ref` in `config.yaml`.
+3. Record the commit on the first line of each imported standard (the factory does this automatically).
+
+`/factory-reinitialize` refreshes standards from the configured ref; update `shared_standards.ref` to a new factory version when you want to adopt changes.
 
 ## Day to day
 

@@ -21,7 +21,7 @@ Stop and tell the user if any of these fail:
 - `git` and Node 20 or later are installed (`node --version`).
 - The project has no `.factory/` folder yet. If it has one, run `/factory-update` instead of installing.
 
-Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake), and whether gitleaks and Semgrep are installed (secret and code scans are skipped with a note if not).
+Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake), and whether gitleaks and Semgrep are installed (security scanners are required; a missing or failing scanner is a gate FAIL, not a skip). Docker is required when the repo has a Dockerfile or compose stack; without it those checks are MISSING (gate FAIL).
 
 ## 1. Install the plugin
 

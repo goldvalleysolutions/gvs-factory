@@ -73,11 +73,30 @@ The factory knows no project names. Each project sets these in its `AGENTS.md` o
 Overall: PASS
 ```
 
+### Factory gate command keys
+
+When using the software factory (`.factory/config.yaml`), the gate runs exactly these eight command keys, in this order:
+
+| Key | Purpose | Example |
+|---|---|---|
+| `install` | Dependency install | `npm ci` |
+| `lint` | Linters and static analysis | `npm run lint` |
+| `typecheck` | Type checking | `npm run typecheck` |
+| `test` | Unit and integration tests | `npm test` |
+| `e2e` | Playwright end-to-end tests | `npx playwright test` |
+| `build` | Production build | `npm run build` |
+| `audit` | Dependency audit | `npm audit --audit-level=high` |
+| `secrets` | Secret scanning (gitleaks) | `gitleaks detect --no-banner` |
+
+The gate **rejects** unknown keys. Any extra checks (semgrep, smoke, shellcheck, coverage, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing. The gate does not run a `coverage` key; remove it from config if present.
+
+Docker is required when the repo has a Dockerfile or compose stack. Without Docker available, those checks show `MISSING` and the gate fails. `--allow-missing` is local debug only and is never merge acceptance.
+
 ## 2. Merge rule
 
 - No Local verification block, a block with any `FAIL`, or a block on a SHA other than the pull request's head means **no merge**.
 - Any new commit needs a new block.
-- `MISSING` tools count as `FAIL`. Security scanners (gitleaks, semgrep) must be installed, execute, and pass; `--allow-missing` is not acceptance. A docs-only browser e2e N/A is recorded as an N/A row with rationale, not SKIP and not a missing-tool waiver.
+- `MISSING` tools count as `FAIL`. Security scanners (gitleaks, semgrep) must be installed, execute, and pass; `--allow-missing` is not acceptance. Docker must be available when the repo has Dockerfiles or compose; unavailable Docker is `MISSING` (FAIL), not a skip. A docs-only browser e2e N/A is recorded as an N/A row with rationale, not SKIP and not a missing-tool waiver.
 - Agents merge to `test`. Only the human merges to `main`.
 
 ## 3. What CI keeps

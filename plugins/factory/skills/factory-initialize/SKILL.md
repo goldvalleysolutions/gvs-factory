@@ -47,16 +47,22 @@ Detect repos: one git repo here, or several child repos (multi-repo workspace). 
 
 Dispatch the `steward` agent once per repo, in parallel when the host allows. It writes the knowledge files and returns questions.
 
-**Shared standards.** If `config.yaml` `shared_standards` lists sources, or the project's `AGENTS.md` or `CLAUDE.md` points to standards kept in another repo, import them before the steward runs, so it doesn't re-derive them:
+**Shared standards and pinning.** The plugin code and shared standards must come from the same pinned factory commit. When initializing:
 
-1. Record each source in `shared_standards` (repo, ref, paths).
-2. Resolve the ref to a commit: `git ls-remote <repo-url> <ref>`.
-3. Fetch each path at that commit, with the host's tools (`gh api repos/<repo>/contents/<path>?ref=<commit>`, a raw URL, or a shallow clone outside the project).
-4. Write it to `.factory/knowledge/shared/<file name>`, unchanged, under a first line `<!-- shared: <repo> <path> @ <commit>. Change it at the source; /factory-reinitialize refreshes it. -->`.
+1. Record the factory commit you are using (e.g. a tag like `v1.0.0` or a commit SHA).
+2. Use that same commit for all `shared_standards` entries in `config.yaml`.
+3. Record each source in `shared_standards` (repo, ref, paths).
+4. Resolve the ref to a commit: `git ls-remote <repo-url> <ref>`.
+5. Fetch each path at that commit, with the host's tools (`gh api repos/<repo>/contents/<path>?ref=<commit>`, a raw URL, or a shallow clone outside the project).
+6. Write it to `.factory/knowledge/shared/<file name>`, unchanged, under a first line `<!-- shared: <repo> <path> @ <commit>. Change it at the source; /factory-reinitialize refreshes it. -->`.
+
+This ensures setup cannot mix v1.0.0 plugin code with later standards. `/factory-reinitialize` refreshes standards from the configured ref; update `shared_standards.ref` to a new factory version when you want to adopt changes.
 
 Tell the steward the shared rules exist. It doesn't copy them into the project's files or contradict them. Where the project really differs, it writes a project rule that says which shared rule it overrides, and asks the human to confirm. If a source can't be fetched, say so, and carry on without it.
 
-Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs these commands, so each must work non-interactively from a clean checkout and must not rewrite files (no `--fix`, no snapshot updates). Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about Figma and environments only if not found.
+Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs exactly these eight command keys, in this order: `install`, `lint`, `typecheck`, `test`, `e2e`, `build`, `audit`, `secrets`. **Unknown keys are rejected.** Fold any extra checks (semgrep, smoke, shellcheck, coverage, mcp_e2e, compose_config, core_lint) into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing. Each command must work non-interactively from a clean checkout and must not rewrite files (no `--fix`, no snapshot updates). Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about Figma and environments only if not found.
+
+**Gold Valley defaults** (when unattended or the agent cannot ask): `intake.mode: manual`, `merge-policy.yaml mode: advise`, `pipeline.base_branch: test`, `pipeline.auto_approve_tier0: false`, `pipeline.wip_limit: 2`.
 
 ## 5. Executive summary
 
