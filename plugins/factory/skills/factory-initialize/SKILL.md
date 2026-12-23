@@ -50,10 +50,13 @@ Dispatch the `steward` agent once per repo, in parallel when the host allows. It
 **Shared standards and pinning.** The plugin, shared standards, and AGENTS.md snippet must come from the same factory commit. Determine it once at the start of initialize:
 
 ```bash
-# If the plugin is a git checkout (e.g. ~/.gvs-factory), use its HEAD:
+# The plugin is a git checkout (e.g. ~/.gvs-factory); use its HEAD:
 FACTORY_COMMIT=$(git -C "<plugin-root>/../.." rev-parse HEAD 2>/dev/null)
-# Otherwise, resolve the installed version's ref:
-FACTORY_COMMIT=$(git ls-remote https://github.com/goldvalleysolutions/gvs-factory.git HEAD | cut -f1)
+if [ -z "$FACTORY_COMMIT" ]; then
+  echo "Cannot determine factory commit: plugin is not a git checkout." >&2
+  echo "Initialize requires a git-cloned factory to pin standards correctly." >&2
+  exit 1
+fi
 ```
 
 Use `FACTORY_COMMIT` for all of:
@@ -71,7 +74,7 @@ This ensures setup cannot mix plugin code with standards from a different commit
 
 Tell the steward the shared rules exist. It doesn't copy them into the project's files or contradict them. Where the project really differs, it writes a project rule that says which shared rule it overrides, and asks the human to confirm. If a source can't be fetched, say so, and carry on without it.
 
-Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs exactly these eight command keys, in this order: `install`, `lint`, `typecheck`, `test`, `e2e`, `build`, `audit`, `secrets`. **Unknown keys are rejected** (even empty ones like `coverage: ""`). Fold any extra checks into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing. Each command must work non-interactively from a clean checkout and must not rewrite files (no `--fix`, no snapshot updates). Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about Figma and environments only if not found.
+Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and set `pipeline.base_branch` to the repo's default branch. The gate runs exactly these eight command keys, in this order: `install`, `lint`, `typecheck`, `test`, `e2e`, `build`, `audit`, `secrets`. **Unknown keys with non-empty commands are rejected** (they would be silently skipped). Empty unknown keys like `coverage: ""` from old templates are allowed—they run nothing. Fold any extra checks into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing. Each command must work non-interactively from a clean checkout and must not rewrite files (no `--fix`, no snapshot updates). Add the project's riskiest paths (auth, payments, migrations) to `merge-policy.yaml` `escalate_paths`. Ask about Figma and environments only if not found.
 
 **A required check that did not run is a failure.** Missing tools (gitleaks, semgrep, docker when needed) show `MISSING` and fail the gate. `--allow-missing` is local debug only, not acceptance. Do not report skipped or missing checks as passes.
 

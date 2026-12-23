@@ -65,7 +65,7 @@ The factory knows no project names. Each project sets these in its `AGENTS.md` o
 | `npm test` | PASS | 14s |
 | `npm run test:e2e` | PASS | 48s |
 | `npm audit --audit-level=high` | PASS | 3s |
-| `gitleaks dir` | PASS | 1s |
+| `gitleaks detect --no-git` | PASS | 1s |
 | `semgrep scan --config p/ci --error` | PASS | 30s |
 | `docker build` | PASS | 40s |
 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1` | PASS | 12s |
@@ -86,9 +86,9 @@ When using the software factory (`.factory/config.yaml`), the gate runs exactly 
 | `e2e` | Playwright end-to-end tests | `npx playwright test` |
 | `build` | Production build | `npm run build` |
 | `audit` | Dependency audit | `npm audit --audit-level=high` |
-| `secrets` | Secret scanning (gitleaks) | `gitleaks detect --no-banner` |
+| `secrets` | Secret scanning (gitleaks) | `gitleaks detect --no-git --no-banner` |
 
-The gate **rejects** unknown keys (even empty ones like `coverage: ""`). Any extra checks (semgrep, smoke, shellcheck, coverage, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing.
+The gate **rejects** unknown keys with non-empty commands (a command under an unknown key would be silently skipped). Empty unknown keys like `coverage: ""` from old templates are allowed—they run nothing. Any extra checks (semgrep, smoke, shellcheck, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing.
 
 **A required check that did not run is a failure.** The gate fails if:
 - A configured command exits non-zero (including "command not found" for missing binaries)

@@ -149,32 +149,26 @@ Every engine command exits with one of these:
 
 ## Refreshing the installed factory
 
-For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`. To pick up factory updates without reinstalling each repo:
+For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`.
+
+**Refresh is manual.** The harness does not auto-update the clone at run start. To update:
 
 ```bash
-# At the start of a factory run, check if the clone can be fast-forwarded:
-FACTORY_DIR="${GVS_FACTORY_DIR:-$HOME/.gvs-factory}"
-if [ -d "$FACTORY_DIR/.git" ]; then
-  cd "$FACTORY_DIR"
-  # Only update if clean and behind origin
-  if git diff --quiet && git diff --cached --quiet; then
-    git fetch origin main --quiet
-    LOCAL=$(git rev-parse HEAD)
-    REMOTE=$(git rev-parse origin/main)
-    if [ "$LOCAL" != "$REMOTE" ] && git merge-base --is-ancestor "$LOCAL" "$REMOTE"; then
-      git merge --ff-only origin/main --quiet && echo "Factory updated to $(git rev-parse --short HEAD)"
-    fi
-  fi
-fi
+cd ~/.gvs-factory
+git fetch origin
+git checkout <tag-or-commit>   # e.g. v1.1.0
 ```
 
-This updates the **engine and skills** for every repo that uses this clone. It does NOT touch:
+Why manual:
+- A detached checkout at a release tag (e.g., `v1.0.0`) should stay there until you choose to upgrade.
+- Auto-refresh to `origin/main` could pull unreleased changes that break running repos.
+- Explicit upgrades let you test the new version before rolling it out to all repos.
+
+Updating the clone updates the **engine and skills** for every repo that uses it. It does NOT touch:
 - Each repo's `.factory/` profile, overrides, or state
 - Each repo's `.factory/knowledge/shared/` imported standards
 
-To refresh a repo's shared standards, run `/factory-reinitialize` in that repo. It shows what changed before replacing files.
-
-**When not to auto-refresh:** If you've made local changes to `~/.gvs-factory` (testing a fix, adding a skill), the check above skips the update. Commit or stash your changes first, or update manually with `git pull`.
+To refresh a repo's shared standards after upgrading the factory, update its `shared_standards.ref` to the new commit and run `/factory-reinitialize`. It shows what changed before replacing files.
 
 ## Board
 

@@ -54,7 +54,7 @@ shared_standards:
   7. `audit` – dependency audit (e.g. `npm audit --audit-level=high`)
   8. `secrets` – gitleaks secret scan (e.g. `gitleaks detect --no-banner`)
 
-  Other keys are **rejected** by the gate. Fold any extra checks (semgrep, smoke, shellcheck, coverage) into one of these—typically `build` for a smoke check or `lint` for static analysis. `scripts/verify-local.sh` is still here for work done outside the factory.
+  Other keys with non-empty commands are **rejected** by the gate (they would be silently skipped). Empty keys like `coverage: ""` from old templates are allowed. Fold any extra checks (semgrep, smoke, shellcheck) into one of these—typically `build` for a smoke check or `lint` for static analysis. `scripts/verify-local.sh` is still here for work done outside the factory.
 
 ### Gold Valley intake defaults (when an agent cannot ask)
 
@@ -70,27 +70,21 @@ When initializing a Gold Valley repo and the agent cannot ask the user (unattend
 
 Bot repos run Playwright e2e tests that clone Core into `.e2e/core/`. Lint commands that check Core imports fail on a clean checkout because `.e2e/core/` only exists after e2e setup runs.
 
-**Fix:** Clone Core during lint if it is missing. The lint command should:
+**Fix:** Clone Core at the pinned commit during lint if it is missing. The lint command must require the pinned commit, not the default branch tip:
 
 ```bash
-# In package.json scripts or Makefile
-lint: |
-  [ -d .e2e/core ] || git clone --depth 1 https://github.com/goldvalleysolutions/gvs-core-bot.git .e2e/core
-  [ -n "$CORE_SHA" ] && git -C .e2e/core fetch --depth 1 origin "$CORE_SHA" && git -C .e2e/core checkout "$CORE_SHA"
-  npm run lint:actual
+# In package.json scripts (lint:prepare) or Makefile
+# CORE_SHA must be set in the bot's config or environment—lint fails if unset.
+[ -z "$CORE_SHA" ] && echo "CORE_SHA not set" >&2 && exit 1
+if [ ! -d .e2e/core ]; then
+  git clone --depth 1 git@github.com:goldvalleysolutions/gvs-core-bot.git .e2e/core
+fi
+git -C .e2e/core fetch --depth 1 origin "$CORE_SHA"
+git -C .e2e/core checkout "$CORE_SHA"
+npm run lint:actual
 ```
 
-Where `CORE_SHA` is the pinned Core commit from the bot's config. This ensures lint checks the actual Core code, not a stub.
-
-**Alternative:** Use `scripts/verify-local.sh` as the bot's gate command. If the script prepares Core before lint (via a setup step), set:
-
-```yaml
-commands:
-  install: npm ci
-  lint: GVS_E2E_REQUIRED=1 bash scripts/verify-local.sh
-```
-
-This runs the script as a single recognized command. Choose this only if the script's order matches the gate's needs.
+This matches the existing bot configs, which clone Core and check out a pinned SHA. Using the default branch tip would let lint pass against Core code the bot was never tested with.
 
 For gitleaks, keep the default rules and add an allowlist for `.e2e/`:
 
@@ -109,15 +103,16 @@ This keeps the default secret detection rules and allows the `.e2e/` directory (
 
 ### Pinning: one factory commit for plugin and standards
 
-The plugin, shared standards, and AGENTS.md snippet must come from the same factory commit. `/factory-initialize` determines this automatically:
+The plugin, shared standards, and AGENTS.md snippet must come from the same factory commit. `/factory-initialize` determines this automatically from the plugin's git checkout:
 
 ```bash
-# If the plugin is a git checkout (e.g. ~/.gvs-factory), use its HEAD:
 FACTORY_COMMIT=$(git -C "<plugin-root>/../.." rev-parse HEAD 2>/dev/null)
 ```
 
+If the plugin is not a git checkout, initialize stops with an error—it cannot pin standards without knowing the factory commit.
+
 Initialize uses `FACTORY_COMMIT` for:
-1. `shared_standards.ref` in `config.yaml` (not `main`, not a branch name—the actual commit SHA)
+1. `shared_standards.ref` in `config.yaml` (the commit SHA, not a branch name)
 2. The first line of each imported standard
 3. The AGENTS.md snippet
 
@@ -125,26 +120,22 @@ This prevents drift (e.g., v1.0.0 plugin code with later standards). `/factory-r
 
 ### Refreshing the installed factory
 
-For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`. To pick up factory updates without reinstalling each repo, run this check at the start of a factory run:
+For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`.
+
+**Refresh is manual.** The harness does not auto-update the clone. To update:
 
 ```bash
-FACTORY_DIR="${GVS_FACTORY_DIR:-$HOME/.gvs-factory}"
-if [ -d "$FACTORY_DIR/.git" ]; then
-  cd "$FACTORY_DIR"
-  if git diff --quiet && git diff --cached --quiet; then
-    git fetch origin main --quiet
-    LOCAL=$(git rev-parse HEAD)
-    REMOTE=$(git rev-parse origin/main)
-    if [ "$LOCAL" != "$REMOTE" ] && git merge-base --is-ancestor "$LOCAL" "$REMOTE"; then
-      git merge --ff-only origin/main --quiet && echo "Factory updated to $(git rev-parse --short HEAD)"
-    fi
-  fi
-fi
+cd ~/.gvs-factory
+git fetch origin
+git checkout <tag-or-commit>   # e.g. v1.1.0
 ```
 
-This updates the engine for every repo using the clone. It does NOT touch each repo's `.factory/` profile or imported standards—run `/factory-reinitialize` to refresh those (it shows what changed before replacing).
+Why manual:
+- A detached checkout at a release tag (e.g., `v1.0.0`) should stay there until you choose to upgrade.
+- Auto-refresh to `origin/main` could pull unreleased changes that break running repos.
+- Each repo's `.factory/` profile and imported standards are separate—updating the engine does not update them. Run `/factory-reinitialize` per repo after updating the engine.
 
-The check skips if the clone has local changes. See `HARNESS.md` "Refreshing the installed factory" for details.
+When you upgrade the factory, update each repo's `shared_standards.ref` to the new commit and run `/factory-reinitialize` to refresh its standards.
 
 ## Day to day
 
