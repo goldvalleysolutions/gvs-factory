@@ -30,6 +30,7 @@
 //   board [--port N]                       serve the dashboard on http://127.0.0.1:N (default 4870)
 //   guard <command-string>                 exit 2 if a shell command is blocked by the git guardrails
 //   telemetry <event-json>                 append one event to <state dir>/telemetry/events.jsonl
+//   refresh-factory [path]                 fast-forward ~/.gvs-factory (or path) from origin/main when clean
 //
 // Exit codes (the host contract): 0 ok, 10 waiting on a human, 11 budget stop,
 // 12 gate failed (back to build), 20 approval needed, 1 failure or refused move.
@@ -813,6 +814,19 @@ export function gate(id, { sync = false } = {}, cwd) {
     rows.push(["quality floor", "not checked", "no git"]);
   }
 
+  // Check for unknown command keys with non-empty values - those would be silently skipped.
+  // Empty unknown keys (like `coverage: ""` from old templates) are harmless and allowed.
+  const unknownKeys = Object.keys(commands).filter((k) => !COMMAND_ORDER.includes(k) && commands[k]);
+  if (unknownKeys.length) {
+    rows.push(["unknown commands", "fail", unknownKeys.join(", ")]);
+    failure ??= {
+      name: "unknown commands",
+      output: `The config has command keys the gate does not run: ${unknownKeys.join(", ")}. ` +
+        `The gate runs only: ${COMMAND_ORDER.join(", ")}. ` +
+        `Move the command into one of these keys, or remove the key if the check is not needed.`,
+    };
+  }
+
   if (!failure) {
     for (const name of COMMAND_ORDER) {
       const cmd = commands[name];
@@ -1249,6 +1263,37 @@ export function guard(command, { approvedMerges: cleared = [] } = {}) {
   return { blocked: false };
 }
 
+// ---- Factory refresh -------------------------------------------------------------
+// For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at ~/.gvs-factory.
+// This refreshes it from origin/main when the clone is clean and can fast-forward.
+// Returns { refreshed, skipped, reason, message } where:
+//   refreshed: true if updated, false otherwise
+//   skipped: true if refresh was skipped but the run should continue (dirty, diverged, up to date)
+//   reason: why refresh was skipped or failed
+// Exit code: 0 for success or expected skip, 1 for failure (not found, not a repo, fetch/merge failed)
+
+const DEFAULT_FACTORY_DIR = path.join(process.env.HOME ?? "", ".gvs-factory");
+
+export function refreshFactory(factoryDir = DEFAULT_FACTORY_DIR) {
+  // Failures: conditions that should stop the run
+  if (!fs.existsSync(factoryDir)) return { refreshed: false, skipped: false, reason: "not found", message: `Factory clone not found at ${factoryDir}` };
+  if (!fs.existsSync(path.join(factoryDir, ".git"))) return { refreshed: false, skipped: false, reason: "not a repo", message: `${factoryDir} is not a git repository` };
+  // Skips: conditions where we continue with the installed version
+  const dirty = git(factoryDir, "status", "--porcelain").out.trim();
+  if (dirty) return { refreshed: false, skipped: true, reason: "dirty", message: `Factory clone has local changes; continuing with installed version` };
+  const fetch = git(factoryDir, "fetch", "origin", "main");
+  if (!fetch.ok) return { refreshed: false, skipped: false, reason: "fetch failed", message: `Failed to fetch origin/main: ${fetch.err}` };
+  const local = git(factoryDir, "rev-parse", "HEAD").out;
+  const remote = git(factoryDir, "rev-parse", "origin/main").out;
+  if (local === remote) return { refreshed: false, skipped: true, reason: "up to date", message: "Factory clone is already up to date with origin/main" };
+  const canFF = git(factoryDir, "merge-base", "--is-ancestor", "HEAD", "origin/main").ok;
+  if (!canFF) return { refreshed: false, skipped: true, reason: "diverged", message: "Factory clone has diverged from origin/main; continuing with installed version" };
+  const merge = git(factoryDir, "merge", "--ff-only", "origin/main");
+  if (!merge.ok) return { refreshed: false, skipped: false, reason: "merge failed", message: `Failed to fast-forward: ${merge.err}` };
+  const newHead = git(factoryDir, "rev-parse", "--short", "HEAD").out;
+  return { refreshed: true, skipped: false, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
+}
+
 // ---- CLI -------------------------------------------------------------------------
 
 function parseFlags(args) {
@@ -1368,9 +1413,17 @@ async function main(argv) {
     case "telemetry":
       telemetry(JSON.parse(rest.join(" ")));
       return 0;
+    case "refresh-factory": {
+      const r = refreshFactory(rest[0] || undefined);
+      if (flags.json) console.log(JSON.stringify(r, null, 2));
+      else console.log(r.message);
+      // Exit 0 for success or expected skip (dirty, diverged, up to date)
+      // Exit 1 for failure (not found, not a repo, fetch/merge failed)
+      return r.refreshed || r.skipped ? 0 : 1;
+    }
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory> ...",
       );
       return 1;
   }

@@ -8,15 +8,16 @@ project:
       role: app
 
 commands:             # what the developer and tester run; detected at initialize
+  # The gate runs these keys in this order: install, lint, typecheck, test, e2e, build, audit, secrets.
+  # Other keys are rejected. An empty value skips the check with a note.
   install: npm ci
   lint: npm run lint
   typecheck: npm run typecheck
   test: npm test
-  e2e: ""
+  e2e: ""             # e.g. npx playwright test; runs while compose is up if VERIFY_COMPOSE_TEST is set
   build: npm run build
-  coverage: ""
   audit: npm audit --audit-level=high
-  secrets: ""         # e.g. gitleaks detect --no-banner; empty means skip with a note
+  secrets: ""         # e.g. gitleaks detect --no-banner
 
 intake:
   mode: manual        # manual: requests come in through chat or /factory-card; tickets: the factory pulls ready tickets
