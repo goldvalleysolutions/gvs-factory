@@ -1,9 +1,0 @@
-{
-  "name": "gvs",
-  "version": "1.0.0",
-  "description": "Gold Valley Solutions Software Factory: gvs-init, gvs-brief, gvs-plan, gvs-build, gvs-review, gvs-eval and gvs-ship, with the process, standards, templates and verify-local.sh they use.",
-  "author": { "name": "Gold Valley Solutions" },
-  "homepage": "https://github.com/goldvalleysolutions/gvs-factory",
-  "repository": "https://github.com/goldvalleysolutions/gvs-factory",
-  "license": "Apache-2.0"
-}

@@ -1,41 +1,22 @@
-# Definition of done
+# Definition of done: Gold Valley additions
 
-A change is done when every item below is true. The PM agent checks items 1 to 11 before writing the ready-to-merge note. The human checks item 12.
+The factory's own definition of done is `plugins/factory/references/definition-of-done.md`. The engine checks most of it: evidence for every criterion, the gate on the exact commit, the quality floor, independent review, scope, and the human's merge. This file adds what Gold Valley repos need on top. Projects import it through `shared_standards` (see `docs/adopt.md`), and the reviewer cites these rules by ID.
 
-1. **Criteria met with evidence.** Every acceptance criterion in the brief (and the plan, for Full-lane work) passes, with Reviewer or Local verification evidence. The builder's own report does not count as evidence.
+## Git flow
 
-2. **Local verification on the exact head.** The pull request has a Local verification block with no FAIL, run on the commit being merged (see `standards/ci-minutes.md`). No stacked pull requests.
-
-3. **Two-pass review posted on the pull request.** An independent `gvs-review`, run by an agent that did not write the code, reviewed the exact head commit and posted its verdict as a GitHub PR comment recording the reviewed SHA and round. The builder's claims do not substitute for this evidence.
-
-4. **Review passes.** The `gvs-review` verdict on that same commit is `PASS`: Pass 1 checks the four lenses (Requirements & Spec, Architecture & Standards/Patterns, UX & Visuals, Security & Privacy), and Pass 2, the Arbiter, leaves no kept finding that blocks. This happens within 3 review rounds; after round 3 the human decides.
-
-5. **Verification evidence is fresh.** The review checks that the verification evidence was run on the reviewed head. Tests run with no secrets, no network, and no paid calls. For plugin or agent-behavior changes, bounded `gvs-eval` passed within its budget (1 full run plus at most 2 fix rounds).
-
-6. **Scope held.** No files changed outside the brief's areas. Out-of-scope items are untouched.
-
-7. **No secrets or real personal data.** No keys, tokens, or `.env` files committed. Examples use fictional data.
-
-8. **Docs updated.** README, `AGENTS.md`, and example config reflect any changed behaviour.
-
-9. **Flags named.** Every always-flagged item the change touches is listed in the ready-to-merge note, and any product decisions are defaults in config, not hard-coded.
-
-10. **Lessons recorded.** Where applicable, lessons are recorded, including one concise lesson per rework round in the factory run log. Lessons clarifying existing requirements (type: clarification) can be applied without approval; a clarification may only add or tighten, never remove or relax. New policy or standards changes (type: new-policy) require the human's approval and are never adopted automatically. An agent's say-so is never approval.
-
-11. **Playwright e2e suite passes (or recorded N/A).** For application repos, the `tests/e2e/` Playwright suite PASSes in `scripts/verify-local.sh` on the head (see the rule below). For a genuinely application-free docs repository, the native N/A row records the rationale; that is not a PASS of an e2e suite and never uses invented desktop/mobile counts.
-
-12. **Human approval.** The human has tried the change on `test` and merged it to `main`.
+- **GV-001** Work items build on branches off `test`, and their pull requests target `test` (`pipeline.base_branch: test`). Only the human merges `test` into `main`. A merge to `main` is the publish switch (BOT-016).
+- **GV-002** Lessons from rework rounds go to `/factory-feedback`. A lesson that only clarifies an existing rule may tighten it. A lesson that adds or relaxes policy needs the human's approval through `/factory-update`. An agent's say-so is never approval.
 
 ## Playwright end-to-end rule (2026-10-30)
 
-Standing rule for core and every bot repo:
+Standing rule for Core and every bot repo:
 
-1. All user-facing testing uses Playwright.
-2. The repo keeps a committed Playwright e2e suite under `tests/e2e/`. It runs on a desktop and a mobile project, with the stub LLM by default.
-3. The suite has one opt-in live-provider smoke test, behind a marker or env flag, using a cheap model. Keys are never logged.
-4. Every failure saves a screenshot and a trace.
-5. `scripts/verify-local.sh` runs the suite, and it must PASS before any merge to `test`.
-6. The pull request's Local verification block lists the suite result (passes per project) and the head SHA.
-7. The Reviewer's evidence run includes the suite.
-8. Any new user-facing behaviour adds or updates its e2e tests in the same pull request.
-9. **N/A (narrow):** This docs-process repository has no application runtime, no browser UI, no `tests/e2e/` suite, and no configured Playwright command. Record `N/A (VERIFY_E2E_NA_REASON)` — not a PASS and not a failed-case waiver. Security scans (gitleaks, semgrep) must still be installed, execute, and pass; they cannot be skipped. `--allow-missing` is not acceptance.
+- **E2E-001** All user-facing testing uses Playwright.
+- **E2E-002** The repo keeps a committed Playwright suite under `tests/e2e/`. It runs on a desktop and a mobile project, with the stub LLM by default.
+- **E2E-003** The suite has one opt-in live-provider smoke test, behind a marker or env flag, using a cheap model. Keys are never logged.
+- **E2E-004** Every failure saves a screenshot and a trace.
+- **E2E-005** The suite is one of the gate's commands (`commands.e2e` in `.factory/config.yaml`), so it must pass on the exact commit before any merge to `test`. Repos outside the factory run it through `scripts/verify-local.sh` (see `standards/ci-minutes.md`).
+- **E2E-006** The pull request lists the suite result (passes per project) and the commit. The gate's report gives both.
+- **E2E-007** The tester's evidence includes the suite.
+- **E2E-008** New user-facing behaviour adds or updates its e2e tests in the same pull request.
+- **E2E-009** A repo with no application runtime, browser UI or `tests/e2e/` records the e2e check as N/A with its reason. That isn't a pass. Secret and code scans still run and must pass.
