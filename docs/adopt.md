@@ -122,15 +122,17 @@ This prevents drift (e.g., v1.0.0 plugin code with later standards). `/factory-r
 
 For hosts without a plugin manager (Grok Build Terminal UI, GrokBot), the factory is a git clone at `~/.gvs-factory`.
 
-**Auto-refresh at run start.** When the clone is clean and can fast-forward, the factory refreshes from `origin/main` at the start of each factory run:
+**Auto-refresh at run start.** When the clone is clean and can fast-forward to `origin/main`, the factory refreshes at the start of each run:
 ```bash
 node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory
 ```
 
-Refresh is skipped when:
+A clean detached checkout that is an ancestor of `origin/main` will fast-forward just like a branch. This keeps the installed factory on the releasable line.
+
+Refresh is skipped (exit 0, run continues) when:
 - The working tree has local changes
 - The clone has diverged (cannot fast-forward)
-- The clone is at a specific tag or detached commit
+- The clone is already up to date
 
 When skipped, the factory logs the reason and continues with the installed version.
 

@@ -3,13 +3,13 @@
     "PreToolUse": [
       {
         "matcher": "Bash|Shell",
-        "hooks": [{ "type": "command", "command": "node \"${CURSOR_PLUGIN_ROOT}/hooks/guard.mjs\"" }]
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs\"" }]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Skill|Task|Agent",
-        "hooks": [{ "type": "command", "command": "node \"${CURSOR_PLUGIN_ROOT}/hooks/telemetry.mjs\"" }]
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry.mjs\"" }]
       }
     ]
   }

@@ -32,7 +32,7 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
 - **Grok Build / Agents Window:** has built-in plugin support. Import the repo `github.com/goldvalleysolutions/gvs-factory` via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks, and agents load automatically.
 - **Grok Build / Terminal UI, GrokBot, or any host without built-in plugin import:** clone the repo to `~/.gvs-factory` (outside the project), symlink the skills directory so the host finds them, configure the hooks, and add the section in step 3 to the project's `AGENTS.md`:
   ```bash
-  git clone https://github.com/goldvalleysolutions/gvs-factory ~/.gvs-factory
+  git clone git@github.com:goldvalleysolutions/gvs-factory.git ~/.gvs-factory
   mkdir -p ~/.grok/skills ~/.grok/hooks
   ln -sf ~/.gvs-factory/plugins/factory/skills/* ~/.grok/skills/
   # For hooks, copy the JSON that runs the guard on shell commands:

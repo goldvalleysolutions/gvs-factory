@@ -151,17 +151,21 @@ Every engine command exits with one of these:
 
 For hosts without a plugin manager (Grok Build Terminal UI, GrokBot), the factory is a git clone at `~/.gvs-factory`.
 
-**Auto-refresh at run start:** When the clone is clean and can fast-forward, the factory refreshes itself from `origin/main` at the start of each run. This keeps the engine and skills current without manual intervention.
+**Auto-refresh at run start:** When the clone is clean and can fast-forward to `origin/main`, the factory refreshes itself at the start of each run. This keeps the engine and skills current without manual intervention. A clean detached checkout that is an ancestor of `origin/main` will fast-forward just like a branch.
 
 The harness calls `refresh-factory` before the first factory command of a session:
 ```bash
 node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory
 ```
 
-Refresh is **skipped** when:
+Refresh is **skipped** (exit 0, run continues) when:
 - The working tree has local changes (dirty)
 - The clone has diverged from `origin/main` (cannot fast-forward)
-- The clone is at a detached commit or tag
+- The clone is already up to date
+
+Refresh **fails** (exit 1) when:
+- The clone is not found or is not a git repository
+- Fetching or merging failed
 
 When refresh is skipped, the factory logs the reason and continues with the installed version.
 

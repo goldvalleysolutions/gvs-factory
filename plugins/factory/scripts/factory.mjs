@@ -1266,25 +1266,32 @@ export function guard(command, { approvedMerges: cleared = [] } = {}) {
 // ---- Factory refresh -------------------------------------------------------------
 // For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at ~/.gvs-factory.
 // This refreshes it from origin/main when the clone is clean and can fast-forward.
+// Returns { refreshed, skipped, reason, message } where:
+//   refreshed: true if updated, false otherwise
+//   skipped: true if refresh was skipped but the run should continue (dirty, diverged, up to date)
+//   reason: why refresh was skipped or failed
+// Exit code: 0 for success or expected skip, 1 for failure (not found, not a repo, fetch/merge failed)
 
 const DEFAULT_FACTORY_DIR = path.join(process.env.HOME ?? "", ".gvs-factory");
 
 export function refreshFactory(factoryDir = DEFAULT_FACTORY_DIR) {
-  if (!fs.existsSync(factoryDir)) return { refreshed: false, reason: "not found", message: `Factory clone not found at ${factoryDir}` };
-  if (!fs.existsSync(path.join(factoryDir, ".git"))) return { refreshed: false, reason: "not a repo", message: `${factoryDir} is not a git repository` };
+  // Failures: conditions that should stop the run
+  if (!fs.existsSync(factoryDir)) return { refreshed: false, skipped: false, reason: "not found", message: `Factory clone not found at ${factoryDir}` };
+  if (!fs.existsSync(path.join(factoryDir, ".git"))) return { refreshed: false, skipped: false, reason: "not a repo", message: `${factoryDir} is not a git repository` };
+  // Skips: conditions where we continue with the installed version
   const dirty = git(factoryDir, "status", "--porcelain").out.trim();
-  if (dirty) return { refreshed: false, reason: "dirty", message: `Factory clone has local changes; skipping refresh:\n${dirty.split("\n").slice(0, 5).join("\n")}` };
+  if (dirty) return { refreshed: false, skipped: true, reason: "dirty", message: `Factory clone has local changes; continuing with installed version` };
   const fetch = git(factoryDir, "fetch", "origin", "main");
-  if (!fetch.ok) return { refreshed: false, reason: "fetch failed", message: `Failed to fetch origin/main: ${fetch.err}` };
+  if (!fetch.ok) return { refreshed: false, skipped: false, reason: "fetch failed", message: `Failed to fetch origin/main: ${fetch.err}` };
   const local = git(factoryDir, "rev-parse", "HEAD").out;
   const remote = git(factoryDir, "rev-parse", "origin/main").out;
-  if (local === remote) return { refreshed: false, reason: "up to date", message: "Factory clone is already up to date with origin/main" };
+  if (local === remote) return { refreshed: false, skipped: true, reason: "up to date", message: "Factory clone is already up to date with origin/main" };
   const canFF = git(factoryDir, "merge-base", "--is-ancestor", "HEAD", "origin/main").ok;
-  if (!canFF) return { refreshed: false, reason: "diverged", message: "Factory clone has diverged from origin/main; manual update required" };
+  if (!canFF) return { refreshed: false, skipped: true, reason: "diverged", message: "Factory clone has diverged from origin/main; continuing with installed version" };
   const merge = git(factoryDir, "merge", "--ff-only", "origin/main");
-  if (!merge.ok) return { refreshed: false, reason: "merge failed", message: `Failed to fast-forward: ${merge.err}` };
+  if (!merge.ok) return { refreshed: false, skipped: false, reason: "merge failed", message: `Failed to fast-forward: ${merge.err}` };
   const newHead = git(factoryDir, "rev-parse", "--short", "HEAD").out;
-  return { refreshed: true, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
+  return { refreshed: true, skipped: false, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
 }
 
 // ---- CLI -------------------------------------------------------------------------
@@ -1410,7 +1417,9 @@ async function main(argv) {
       const r = refreshFactory(rest[0] || undefined);
       if (flags.json) console.log(JSON.stringify(r, null, 2));
       else console.log(r.message);
-      return r.refreshed || r.reason === "up to date" ? 0 : 1;
+      // Exit 0 for success or expected skip (dirty, diverged, up to date)
+      // Exit 1 for failure (not found, not a repo, fetch/merge failed)
+      return r.refreshed || r.skipped ? 0 : 1;
     }
     default:
       console.error(

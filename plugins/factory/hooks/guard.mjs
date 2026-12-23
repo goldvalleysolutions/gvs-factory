@@ -3,8 +3,9 @@
 // Exit 2 tells the host to refuse the call.
 //
 // Supported payload shapes:
-//   Claude Code PreToolUse:        { tool_input: { command: "..." }, cwd: "..." }
-//   Grok Build preToolUse:         { tool_input: { command: "..." }, cwd: "..." }
+//   Claude Code PreToolUse:          { tool_input: { command: "..." }, cwd: "..." }
+//   Grok Build preToolUse (camel):   { toolInput: { command: "..." }, cwd: "..." }
+//   Grok Build preToolUse (snake):   { tool_input: { command: "..." }, cwd: "..." }
 //   Grok Build beforeShellExecution: { command: "...", cwd: "..." }
 import { approvedMerges, guard } from "../scripts/factory.mjs";
 
@@ -15,9 +16,10 @@ process.stdin.on("end", () => {
   let cwd = process.cwd();
   try {
     const e = JSON.parse(input);
-    // Claude Code and Grok Build preToolUse: tool_input.command
+    // Claude Code: tool_input.command (snake_case)
+    // Grok Build preToolUse: toolInput.command (camelCase) or tool_input.command
     // Grok Build beforeShellExecution: command at top level
-    command = e?.tool_input?.command ?? e?.command ?? "";
+    command = e?.tool_input?.command ?? e?.toolInput?.command ?? e?.command ?? "";
     cwd = e?.cwd ?? cwd;
   } catch {
     process.exit(0);

@@ -43,7 +43,7 @@ Import the plugin from Customize → Plugins → From GitHub Repository, using `
 Clone the repo and symlink the skills:
 
 ```bash
-git clone https://github.com/goldvalleysolutions/gvs-factory ~/.gvs-factory
+git clone git@github.com:goldvalleysolutions/gvs-factory.git ~/.gvs-factory
 mkdir -p ~/.grok/skills
 ln -sf ~/.gvs-factory/plugins/factory/skills/* ~/.grok/skills/
 ```

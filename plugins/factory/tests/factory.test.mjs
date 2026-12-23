@@ -612,7 +612,7 @@ test("board.json tracks every item and the server serves it read-only", async ()
   server.close();
 });
 
-test("refresh-factory updates a clean clone and skips dirty ones", () => {
+test("refresh-factory updates a clean clone, skips dirty ones, and exits 0 for skips", () => {
   // Set up a "factory repo" with an origin: first create with init, then set up bare
   const originSrc = tmp();
   sh(originSrc, "init", "-q", "-b", "main");
@@ -629,9 +629,11 @@ test("refresh-factory updates a clean clone and skips dirty ones", () => {
   sh(factory, "clone", "-q", origin, ".");
   sh(factory, "config", "user.email", "t@example.com");
   sh(factory, "config", "user.name", "t");
-  // Clone is up to date with origin/main
+  // Clone is up to date with origin/main: skipped but exit 0
   let r = f.refreshFactory(factory);
   assert.equal(r.reason, "up to date", r.message);
+  assert.equal(r.skipped, true);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", factory]).status, 0, "up to date exits 0");
   // Push a new commit to origin via another clone
   const clone2 = tmp();
   sh(clone2, "clone", "-q", origin, ".");
@@ -641,17 +643,22 @@ test("refresh-factory updates a clean clone and skips dirty ones", () => {
   sh(clone2, "add", "README.md");
   sh(clone2, "commit", "-qm", "v2");
   sh(clone2, "push", "-q");
-  // Factory can fast-forward
+  // Factory can fast-forward: success, exit 0
   r = f.refreshFactory(factory);
   assert.equal(r.refreshed, true, r.message);
+  assert.equal(r.skipped, false);
   assert.match(r.message, /updated/);
-  // Now make factory dirty
+  // Now make factory dirty: skipped but exit 0
   write(factory, "local.txt", "local changes");
   r = f.refreshFactory(factory);
   assert.equal(r.reason, "dirty", r.message);
-  // Non-existent path
+  assert.equal(r.skipped, true);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", factory]).status, 0, "dirty exits 0");
+  // Non-existent path: failure, exit 1
   r = f.refreshFactory("/nonexistent/path");
   assert.equal(r.reason, "not found");
+  assert.equal(r.skipped, false);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", "/nonexistent/path"]).status, 1, "not found exits 1");
 });
 
 test("guardrails", () => {
@@ -687,12 +694,21 @@ test("guard hook reads Claude Code PreToolUse JSON and exits 2 on a blocked comm
   assert.equal(fine.status, 0);
 });
 
-test("guard hook reads Grok Build preToolUse JSON and exits 2 on a blocked command", () => {
+test("guard hook reads Grok Build preToolUse snake_case JSON and exits 2 on a blocked command", () => {
   const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
-  // Grok Build preToolUse: { tool_name: "Shell", tool_input: { command: "..." } }
+  // Grok Build preToolUse snake_case: { tool_name: "Shell", tool_input: { command: "..." } }
   const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "git push --force origin main" } }) });
   assert.equal(blocked.status, 2);
   const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build preToolUse camelCase JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build preToolUse camelCase: { toolName: "run_terminal_cmd", toolInput: { command: "..." } }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ hookEventName: "pre_tool_use", toolName: "run_terminal_cmd", toolInput: { command: "git push --force origin main" } }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ hookEventName: "pre_tool_use", toolName: "run_terminal_cmd", toolInput: { command: "npm test" } }) });
   assert.equal(fine.status, 0);
 });
 
