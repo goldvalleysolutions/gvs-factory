@@ -247,7 +247,7 @@ test("the gate fails on unknown command keys instead of silently ignoring them",
   const cwd = repo();
   sh(cwd, "checkout", "-q", "main");
   // Add unknown command keys that the gate would have silently ignored before the fix
-  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\n  semgrep: semgrep scan\n  smoke: npm run smoke\n  coverage: npm run coverage\npipeline:\n  base_branch: main\n  protected_paths: []\n");
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\n  semgrep: semgrep scan\n  smoke: npm run smoke\npipeline:\n  base_branch: main\n  protected_paths: []\n");
   commitAll(cwd, "config with unknown keys");
   sh(cwd, "checkout", "-q", "factory/c1");
   sh(cwd, "merge", "-q", "main");
@@ -261,8 +261,26 @@ test("the gate fails on unknown command keys instead of silently ignoring them",
   const md = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8");
   assert.match(md, /semgrep/);
   assert.match(md, /smoke/);
-  assert.match(md, /coverage/);
   assert.match(md, /The gate runs only: install, lint, typecheck, test, e2e, build, audit, secrets/);
+});
+
+test("the gate rejects empty unknown keys like coverage: '' from old templates", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  // Empty unknown keys (from old templates) must also be rejected
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\n  coverage: ''\npipeline:\n  base_branch: main\n  protected_paths: []\n");
+  commitAll(cwd, "config with empty coverage key");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("c1", "t", {}, cwd);
+  write(cwd, "app.js", "export const a = 100;\n");
+  commitAll(cwd, "ready to gate");
+  const g = f.gate("c1", {}, cwd);
+  assert.equal(g.code, f.EXIT.gate);
+  assert.match(g.message, /unknown commands/);
+  const md = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8");
+  assert.match(md, /coverage/);
+  assert.match(md, /Remove unknown keys from the config \(even empty ones/);
 });
 
 test("the gate's verdict survives the factory's own records but not code changes", () => {

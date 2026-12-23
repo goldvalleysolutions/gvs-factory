@@ -147,6 +147,35 @@ Every engine command exits with one of these:
 | 1 | failed, or a move refused | show the reason |
 | 2 | (`guard` only) command blocked | refuse to run it |
 
+## Refreshing the installed factory
+
+For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`. To pick up factory updates without reinstalling each repo:
+
+```bash
+# At the start of a factory run, check if the clone can be fast-forwarded:
+FACTORY_DIR="${GVS_FACTORY_DIR:-$HOME/.gvs-factory}"
+if [ -d "$FACTORY_DIR/.git" ]; then
+  cd "$FACTORY_DIR"
+  # Only update if clean and behind origin
+  if git diff --quiet && git diff --cached --quiet; then
+    git fetch origin main --quiet
+    LOCAL=$(git rev-parse HEAD)
+    REMOTE=$(git rev-parse origin/main)
+    if [ "$LOCAL" != "$REMOTE" ] && git merge-base --is-ancestor "$LOCAL" "$REMOTE"; then
+      git merge --ff-only origin/main --quiet && echo "Factory updated to $(git rev-parse --short HEAD)"
+    fi
+  fi
+fi
+```
+
+This updates the **engine and skills** for every repo that uses this clone. It does NOT touch:
+- Each repo's `.factory/` profile, overrides, or state
+- Each repo's `.factory/knowledge/shared/` imported standards
+
+To refresh a repo's shared standards, run `/factory-reinitialize` in that repo. It shows what changed before replacing files.
+
+**When not to auto-refresh:** If you've made local changes to `~/.gvs-factory` (testing a fix, adding a skill), the check above skips the update. Commit or stash your changes first, or update manually with `git pull`.
+
 ## Board
 
 `node <plugin-root>/scripts/factory.mjs board [--port 4870]` serves a read-only dashboard on `http://127.0.0.1:4870/`. It needs nothing but Node.

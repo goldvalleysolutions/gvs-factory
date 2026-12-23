@@ -88,9 +88,14 @@ When using the software factory (`.factory/config.yaml`), the gate runs exactly 
 | `audit` | Dependency audit | `npm audit --audit-level=high` |
 | `secrets` | Secret scanning (gitleaks) | `gitleaks detect --no-banner` |
 
-The gate **rejects** unknown keys. Any extra checks (semgrep, smoke, shellcheck, coverage, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing. The gate does not run a `coverage` key; remove it from config if present.
+The gate **rejects** unknown keys (even empty ones like `coverage: ""`). Any extra checks (semgrep, smoke, shellcheck, coverage, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing.
 
-Docker is required when the repo has a Dockerfile or compose stack. Without Docker available, those checks show `MISSING` and the gate fails. `--allow-missing` is local debug only and is never merge acceptance.
+**A required check that did not run is a failure.** The gate fails if:
+- A configured command exits non-zero (including "command not found" for missing binaries)
+- Docker is unavailable when the repo has Dockerfiles or compose (shows `MISSING`)
+- Gitleaks or Semgrep is not installed (shows `MISSING`)
+
+`--allow-missing` is local debug only. It is not merge acceptance. A skipped check, a silent skip, or reporting a missing tool as a pass is not acceptance.
 
 ## 2. Merge rule
 

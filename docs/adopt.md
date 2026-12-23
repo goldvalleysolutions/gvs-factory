@@ -68,12 +68,29 @@ When initializing a Gold Valley repo and the agent cannot ask the user (unattend
 
 ### Bot repos: setup recipe for clean checkouts
 
-Bot repos run Playwright e2e tests that may clone Core into `.e2e/core/`. This creates a dependency order problem: lint commands that check Core imports fail on a clean checkout because `.e2e/core/` only exists after e2e setup runs.
+Bot repos run Playwright e2e tests that clone Core into `.e2e/core/`. Lint commands that check Core imports fail on a clean checkout because `.e2e/core/` only exists after e2e setup runs.
 
-To fix this, the gate must run commands in the documented order: `install`, `lint`, `typecheck`, `test`, `e2e`, `build`, `audit`, `secrets`. If lint needs files that only e2e creates, do one of:
+**Fix:** Clone Core during lint if it is missing. The lint command should:
 
-1. **Preferred:** Make lint skip or mock Core imports when `.e2e/core/` is missing. The lint command must pass on a clean checkout.
-2. **Alternative:** Set the bot's gate to match `scripts/verify-local.sh` with `GVS_E2E_REQUIRED=1`, which runs e2e setup before lint. This keeps the gate and the script in sync.
+```bash
+# In package.json scripts or Makefile
+lint: |
+  [ -d .e2e/core ] || git clone --depth 1 https://github.com/goldvalleysolutions/gvs-core-bot.git .e2e/core
+  [ -n "$CORE_SHA" ] && git -C .e2e/core fetch --depth 1 origin "$CORE_SHA" && git -C .e2e/core checkout "$CORE_SHA"
+  npm run lint:actual
+```
+
+Where `CORE_SHA` is the pinned Core commit from the bot's config. This ensures lint checks the actual Core code, not a stub.
+
+**Alternative:** Use `scripts/verify-local.sh` as the bot's gate command. If the script prepares Core before lint (via a setup step), set:
+
+```yaml
+commands:
+  install: npm ci
+  lint: GVS_E2E_REQUIRED=1 bash scripts/verify-local.sh
+```
+
+This runs the script as a single recognized command. Choose this only if the script's order matches the gate's needs.
 
 For gitleaks, keep the default rules and add an allowlist for `.e2e/`:
 
@@ -92,14 +109,42 @@ This keeps the default secret detection rules and allows the `.e2e/` directory (
 
 ### Pinning: one factory commit for plugin and standards
 
-Setup agents must import the plugin AND shared standards from the same pinned factory commit. Mixing versions causes drift: v1.0.0 plugin code with later standards breaks.
+The plugin, shared standards, and AGENTS.md snippet must come from the same factory commit. `/factory-initialize` determines this automatically:
 
-When running `/factory-initialize`:
-1. Record the factory commit you are using (e.g. `v1.0.0` or a commit SHA).
-2. Use that same commit for `shared_standards.ref` in `config.yaml`.
-3. Record the commit on the first line of each imported standard (the factory does this automatically).
+```bash
+# If the plugin is a git checkout (e.g. ~/.gvs-factory), use its HEAD:
+FACTORY_COMMIT=$(git -C "<plugin-root>/../.." rev-parse HEAD 2>/dev/null)
+```
 
-`/factory-reinitialize` refreshes standards from the configured ref; update `shared_standards.ref` to a new factory version when you want to adopt changes.
+Initialize uses `FACTORY_COMMIT` for:
+1. `shared_standards.ref` in `config.yaml` (not `main`, not a branch name—the actual commit SHA)
+2. The first line of each imported standard
+3. The AGENTS.md snippet
+
+This prevents drift (e.g., v1.0.0 plugin code with later standards). `/factory-reinitialize` refreshes standards from the configured ref; update `shared_standards.ref` to a new factory commit when you want to adopt changes.
+
+### Refreshing the installed factory
+
+For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`. To pick up factory updates without reinstalling each repo, run this check at the start of a factory run:
+
+```bash
+FACTORY_DIR="${GVS_FACTORY_DIR:-$HOME/.gvs-factory}"
+if [ -d "$FACTORY_DIR/.git" ]; then
+  cd "$FACTORY_DIR"
+  if git diff --quiet && git diff --cached --quiet; then
+    git fetch origin main --quiet
+    LOCAL=$(git rev-parse HEAD)
+    REMOTE=$(git rev-parse origin/main)
+    if [ "$LOCAL" != "$REMOTE" ] && git merge-base --is-ancestor "$LOCAL" "$REMOTE"; then
+      git merge --ff-only origin/main --quiet && echo "Factory updated to $(git rev-parse --short HEAD)"
+    fi
+  fi
+fi
+```
+
+This updates the engine for every repo using the clone. It does NOT touch each repo's `.factory/` profile or imported standards—run `/factory-reinitialize` to refresh those (it shows what changed before replacing).
+
+The check skips if the clone has local changes. See `HARNESS.md` "Refreshing the installed factory" for details.
 
 ## Day to day
 

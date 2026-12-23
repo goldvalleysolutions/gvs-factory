@@ -232,7 +232,7 @@ if [ -n "${COMPOSE+x}" ]; then
 fi
 
 # Repo-wide security scans (never skipped; missing or failing scanners are FAIL)
-if have gitleaks; then run . "gitleaks dir ." --required gitleaks dir . --redact --no-banner
+if have gitleaks; then run . "gitleaks detect ." --required gitleaks detect --source . --redact --no-banner
 else add_row "gitleaks" "FAIL (MISSING: gitleaks not installed)" "0s"; FAILED=1; fi
 # Semgrep free registry rules. p/ci works with metrics off (--config auto requires metrics on).
 SEMGREP_CONFIG=${SEMGREP_CONFIG:-p/ci}

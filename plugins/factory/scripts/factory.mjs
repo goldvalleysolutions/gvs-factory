@@ -813,15 +813,15 @@ export function gate(id, { sync = false } = {}, cwd) {
     rows.push(["quality floor", "not checked", "no git"]);
   }
 
-  // Check for unknown command keys that the gate would silently ignore
-  const unknownKeys = Object.keys(commands).filter((k) => !COMMAND_ORDER.includes(k) && commands[k]);
+  // Check for unknown command keys - reject any key not in COMMAND_ORDER, even if empty
+  const unknownKeys = Object.keys(commands).filter((k) => !COMMAND_ORDER.includes(k));
   if (unknownKeys.length) {
     rows.push(["unknown commands", "fail", unknownKeys.join(", ")]);
     failure ??= {
       name: "unknown commands",
       output: `The config has command keys the gate does not run: ${unknownKeys.join(", ")}. ` +
         `The gate runs only: ${COMMAND_ORDER.join(", ")}. ` +
-        `Move any extra checks into one of these keys (for example, fold a smoke check into build).`,
+        `Remove unknown keys from the config (even empty ones like \`coverage: ""\`).`,
     };
   }
 
