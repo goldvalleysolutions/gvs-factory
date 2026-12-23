@@ -149,20 +149,32 @@ Every engine command exits with one of these:
 
 ## Refreshing the installed factory
 
-For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`.
+For hosts without a plugin manager (Grok Build Terminal UI, GrokBot), the factory is a git clone at `~/.gvs-factory`.
 
-**Refresh is manual.** The harness does not auto-update the clone at run start. To update:
+**Auto-refresh at run start:** When the clone is clean and can fast-forward to `origin/main`, the factory refreshes itself at the start of each run. This keeps the engine and skills current without manual intervention. A clean detached checkout that is an ancestor of `origin/main` will fast-forward just like a branch.
 
+The harness calls `refresh-factory` before the first factory command of a session:
+```bash
+node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory
+```
+
+Refresh is **skipped** (exit 0, run continues) when:
+- The working tree has local changes (dirty)
+- The clone has diverged from `origin/main` (cannot fast-forward)
+- The clone is already up to date
+
+Refresh **fails** (exit 1) when:
+- The clone is not found or is not a git repository
+- Fetching or merging failed
+
+When refresh is skipped, the factory logs the reason and continues with the installed version.
+
+**Manual refresh** (or to update to a specific tag):
 ```bash
 cd ~/.gvs-factory
 git fetch origin
-git checkout <tag-or-commit>   # e.g. v1.1.0
+git checkout <tag-or-commit>   # e.g. v1.1.0, or origin/main
 ```
-
-Why manual:
-- A detached checkout at a release tag (e.g., `v1.0.0`) should stay there until you choose to upgrade.
-- Auto-refresh to `origin/main` could pull unreleased changes that break running repos.
-- Explicit upgrades let you test the new version before rolling it out to all repos.
 
 Updating the clone updates the **engine and skills** for every repo that uses it. It does NOT touch:
 - Each repo's `.factory/` profile, overrides, or state
