@@ -30,6 +30,7 @@
 //   board [--port N]                       serve the dashboard on http://127.0.0.1:N (default 4870)
 //   guard <command-string>                 exit 2 if a shell command is blocked by the git guardrails
 //   telemetry <event-json>                 append one event to <state dir>/telemetry/events.jsonl
+//   refresh-factory [path]                 fast-forward ~/.gvs-factory (or path) from origin/main when clean
 //
 // Exit codes (the host contract): 0 ok, 10 waiting on a human, 11 budget stop,
 // 12 gate failed (back to build), 20 approval needed, 1 failure or refused move.
@@ -1262,6 +1263,30 @@ export function guard(command, { approvedMerges: cleared = [] } = {}) {
   return { blocked: false };
 }
 
+// ---- Factory refresh -------------------------------------------------------------
+// For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at ~/.gvs-factory.
+// This refreshes it from origin/main when the clone is clean and can fast-forward.
+
+const DEFAULT_FACTORY_DIR = path.join(process.env.HOME ?? "", ".gvs-factory");
+
+export function refreshFactory(factoryDir = DEFAULT_FACTORY_DIR) {
+  if (!fs.existsSync(factoryDir)) return { refreshed: false, reason: "not found", message: `Factory clone not found at ${factoryDir}` };
+  if (!fs.existsSync(path.join(factoryDir, ".git"))) return { refreshed: false, reason: "not a repo", message: `${factoryDir} is not a git repository` };
+  const dirty = git(factoryDir, "status", "--porcelain").out.trim();
+  if (dirty) return { refreshed: false, reason: "dirty", message: `Factory clone has local changes; skipping refresh:\n${dirty.split("\n").slice(0, 5).join("\n")}` };
+  const fetch = git(factoryDir, "fetch", "origin", "main");
+  if (!fetch.ok) return { refreshed: false, reason: "fetch failed", message: `Failed to fetch origin/main: ${fetch.err}` };
+  const local = git(factoryDir, "rev-parse", "HEAD").out;
+  const remote = git(factoryDir, "rev-parse", "origin/main").out;
+  if (local === remote) return { refreshed: false, reason: "up to date", message: "Factory clone is already up to date with origin/main" };
+  const canFF = git(factoryDir, "merge-base", "--is-ancestor", "HEAD", "origin/main").ok;
+  if (!canFF) return { refreshed: false, reason: "diverged", message: "Factory clone has diverged from origin/main; manual update required" };
+  const merge = git(factoryDir, "merge", "--ff-only", "origin/main");
+  if (!merge.ok) return { refreshed: false, reason: "merge failed", message: `Failed to fast-forward: ${merge.err}` };
+  const newHead = git(factoryDir, "rev-parse", "--short", "HEAD").out;
+  return { refreshed: true, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
+}
+
 // ---- CLI -------------------------------------------------------------------------
 
 function parseFlags(args) {
@@ -1381,9 +1406,15 @@ async function main(argv) {
     case "telemetry":
       telemetry(JSON.parse(rest.join(" ")));
       return 0;
+    case "refresh-factory": {
+      const r = refreshFactory(rest[0] || undefined);
+      if (flags.json) console.log(JSON.stringify(r, null, 2));
+      else console.log(r.message);
+      return r.refreshed || r.reason === "up to date" ? 0 : 1;
+    }
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory> ...",
       );
       return 1;
   }

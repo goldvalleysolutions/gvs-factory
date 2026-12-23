@@ -612,6 +612,48 @@ test("board.json tracks every item and the server serves it read-only", async ()
   server.close();
 });
 
+test("refresh-factory updates a clean clone and skips dirty ones", () => {
+  // Set up a "factory repo" with an origin: first create with init, then set up bare
+  const originSrc = tmp();
+  sh(originSrc, "init", "-q", "-b", "main");
+  sh(originSrc, "config", "user.email", "t@example.com");
+  sh(originSrc, "config", "user.name", "t");
+  write(originSrc, "README.md", "v1");
+  sh(originSrc, "add", "README.md");
+  sh(originSrc, "commit", "-qm", "v1");
+  // Create a bare origin from it
+  const origin = tmp();
+  sh(origin, "clone", "-q", "--bare", originSrc, ".");
+  // Clone to a "factory" directory
+  const factory = tmp();
+  sh(factory, "clone", "-q", origin, ".");
+  sh(factory, "config", "user.email", "t@example.com");
+  sh(factory, "config", "user.name", "t");
+  // Clone is up to date with origin/main
+  let r = f.refreshFactory(factory);
+  assert.equal(r.reason, "up to date", r.message);
+  // Push a new commit to origin via another clone
+  const clone2 = tmp();
+  sh(clone2, "clone", "-q", origin, ".");
+  sh(clone2, "config", "user.email", "t@example.com");
+  sh(clone2, "config", "user.name", "t");
+  write(clone2, "README.md", "v2");
+  sh(clone2, "add", "README.md");
+  sh(clone2, "commit", "-qm", "v2");
+  sh(clone2, "push", "-q");
+  // Factory can fast-forward
+  r = f.refreshFactory(factory);
+  assert.equal(r.refreshed, true, r.message);
+  assert.match(r.message, /updated/);
+  // Now make factory dirty
+  write(factory, "local.txt", "local changes");
+  r = f.refreshFactory(factory);
+  assert.equal(r.reason, "dirty", r.message);
+  // Non-existent path
+  r = f.refreshFactory("/nonexistent/path");
+  assert.equal(r.reason, "not found");
+});
+
 test("guardrails", () => {
   for (const c of ["git push --force", "git push -f origin x", "git push origin main", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "rm -rf /", "rm -rf .git", "gh pr merge 3 --squash"])
     assert.equal(f.guard(c).blocked, true, c);
@@ -636,11 +678,30 @@ test("CLI exit codes follow the host contract", () => {
   assert.match(run("status", "--brief").stdout, /c1 · intake · waiting/);
 });
 
-test("guard hook reads the host's JSON and exits 2 on a blocked command", () => {
+test("guard hook reads Claude Code PreToolUse JSON and exits 2 on a blocked command", () => {
   const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Claude Code PreToolUse: { tool_input: { command: "..." } }
   const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "git reset --hard" } }) });
   assert.equal(blocked.status, 2);
   const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build preToolUse JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build preToolUse: { tool_name: "Shell", tool_input: { command: "..." } }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "git push --force origin main" } }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build beforeShellExecution JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build beforeShellExecution: { command: "...", cwd: "..." }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ command: "git push --force origin feat" }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ command: "npm test", cwd: "/home/user/project" }) });
   assert.equal(fine.status, 0);
 });
 

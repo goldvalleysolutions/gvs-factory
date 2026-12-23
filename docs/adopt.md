@@ -120,20 +120,21 @@ This prevents drift (e.g., v1.0.0 plugin code with later standards). `/factory-r
 
 ### Refreshing the installed factory
 
-For hosts without a plugin manager (Grok Build, GrokBot), the factory is a git clone at `~/.gvs-factory`.
+For hosts without a plugin manager (Grok Build Terminal UI, GrokBot), the factory is a git clone at `~/.gvs-factory`.
 
-**Refresh is manual.** The harness does not auto-update the clone. To update:
-
+**Auto-refresh at run start.** When the clone is clean and can fast-forward, the factory refreshes from `origin/main` at the start of each factory run:
 ```bash
-cd ~/.gvs-factory
-git fetch origin
-git checkout <tag-or-commit>   # e.g. v1.1.0
+node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory
 ```
 
-Why manual:
-- A detached checkout at a release tag (e.g., `v1.0.0`) should stay there until you choose to upgrade.
-- Auto-refresh to `origin/main` could pull unreleased changes that break running repos.
-- Each repo's `.factory/` profile and imported standards are separate—updating the engine does not update them. Run `/factory-reinitialize` per repo after updating the engine.
+Refresh is skipped when:
+- The working tree has local changes
+- The clone has diverged (cannot fast-forward)
+- The clone is at a specific tag or detached commit
+
+When skipped, the factory logs the reason and continues with the installed version.
+
+Each repo's `.factory/` profile and imported standards are separate—updating the engine does not update them. Run `/factory-reinitialize` per repo after updating the engine.
 
 When you upgrade the factory, update each repo's `shared_standards.ref` to the new commit and run `/factory-reinitialize` to refresh its standards.
 
@@ -150,10 +151,15 @@ When you upgrade the factory, update each repo's `shared_standards.ref` to the n
 ```markdown
 ## Software factory
 
-This repo uses the gvs-factory plugin (`factory@gvs-factory`). Start with `/factory-help`.
+This repo uses gvs-factory. Start with `/factory-help`.
 If `.factory/` isn't here yet, run `/factory-initialize` first, with Gold Valley's answers from
-gvs-factory's `docs/adopt.md`. If the plugin isn't installed, stop and say so. Don't work around the
-factory's gates.
+gvs-factory's `docs/adopt.md`. If the factory isn't available (no `/factory-help` skill, and no clone at
+`~/.gvs-factory`), stop and say so. Don't work around the factory's gates.
+
+**Plugin install** (Claude Code, Cursor, Grok Build Agents Window): the factory is `factory@gvs-factory`.
+**Clone install** (Grok Build Terminal UI, GrokBot): the factory is at `~/.gvs-factory/plugins/factory/`.
+Before the first factory command of a session, refresh the engine:
+`node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory`
 
 The repo's factory profile is `.factory/`:
 - standards in `.factory/knowledge/`, with Gold Valley's shared standards in `.factory/knowledge/shared/`;

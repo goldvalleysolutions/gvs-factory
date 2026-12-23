@@ -29,9 +29,28 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
 
 - **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory`, then `/plugin install factory@gvs-factory`.
 - **Cursor:** the plugin ships a `.cursor-plugin/plugin.json`. Install it from the repo through Cursor's plugin support where available.
-- **Grok Build, GrokBot, or any host without plugins:** clone the repo to `~/.gvs-factory` (outside the project), and add the section in step 3 to the project's `AGENTS.md` so the host finds the skills.
+- **Grok Build / Agents Window:** has built-in plugin support. Import the repo `github.com/goldvalleysolutions/gvs-factory` via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks, and agents load automatically.
+- **Grok Build / Terminal UI, GrokBot, or any host without built-in plugin import:** clone the repo to `~/.gvs-factory` (outside the project), symlink the skills directory so the host finds them, configure the hooks, and add the section in step 3 to the project's `AGENTS.md`:
+  ```bash
+  git clone https://github.com/goldvalleysolutions/gvs-factory ~/.gvs-factory
+  mkdir -p ~/.grok/skills ~/.grok/hooks
+  ln -sf ~/.gvs-factory/plugins/factory/skills/* ~/.grok/skills/
+  # For hooks, copy the JSON that runs the guard on shell commands:
+  cat > ~/.grok/hooks/factory.json << 'EOF'
+  {
+    "hooks": {
+      "PreToolUse": [{
+        "matcher": "Bash|Shell",
+        "hooks": [{ "type": "command", "command": "node ~/.gvs-factory/plugins/factory/hooks/guard.mjs" }]
+      }]
+    }
+  }
+  EOF
+  ```
 
 The plugin root is the `plugins/factory/` folder of the installed copy.
+
+**Auto-refresh for clone installs:** When installed as a clone at `~/.gvs-factory`, the factory auto-refreshes from `origin/main` at the start of each factory run, provided the clone is clean and can fast-forward. Run `node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory` to refresh manually. This updates the engine and skills only, not each repo's `.factory/` profile; refresh those with `/factory-reinitialize`.
 
 ## 2. Set up the project
 
@@ -60,7 +79,19 @@ Whatever runs the factory (this agent, a script, CI) follows `<plugin-root>/HARN
 harness provides, and `handoff <id> --json` for what each work item needs next.
 ```
 
-Write the real plugin root in place of `<plugin-root>` for hosts without plugins.
+**For hosts with plugins** (Claude Code, Cursor, Grok Build Agents Window): leave `<plugin-root>` as a placeholder; the plugin system resolves it.
+
+**For clone installs** (Grok Build Terminal UI, GrokBot): write `~/.gvs-factory/plugins/factory` in place of `<plugin-root>`:
+
+```markdown
+## Software factory
+
+This project uses gvs-factory (clone install). Its profile is `.factory/`. The factory's engine is
+`node ~/.gvs-factory/plugins/factory/scripts/factory.mjs`; its board is
+`node ~/.gvs-factory/plugins/factory/scripts/factory.mjs board`.
+Before each factory run, refresh the engine: `node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory`.
+Whatever runs the factory follows `~/.gvs-factory/plugins/factory/HARNESS.md`.
+```
 
 ## 4. Hand over
 
