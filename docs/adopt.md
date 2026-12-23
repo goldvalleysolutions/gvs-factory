@@ -43,7 +43,102 @@ shared_standards:
 
 `/factory-reinitialize` refreshes them when the standards change, and shows you what changed before anything is replaced.
 
-- **Gate commands:** the repo's own checks, which `standards/ci-minutes.md` asks you to run locally. For a bot, that's typically `make lint`, `make test`, `make audit`, `make secrets`, `make smoke` and the Playwright suite as `commands.e2e`. The gate runs them on the exact commit and writes the table that the pull request carries. `scripts/verify-local.sh` is still here for work done outside the factory.
+- **Gate commands:** the repo's own checks, which `standards/ci-minutes.md` asks you to run locally. The gate runs exactly these eight command keys, in this order:
+
+  1. `install` – dependency install (e.g. `npm ci`)
+  2. `lint` – linters (e.g. `npm run lint`)
+  3. `typecheck` – type checking (e.g. `npm run typecheck`)
+  4. `test` – unit/integration tests (e.g. `npm test`)
+  5. `e2e` – Playwright end-to-end tests (runs while compose is up if set)
+  6. `build` – production build (e.g. `npm run build`)
+  7. `audit` – dependency audit (e.g. `npm audit --audit-level=high`)
+  8. `secrets` – gitleaks secret scan (e.g. `gitleaks detect --no-banner`)
+
+  Other keys with non-empty commands are **rejected** by the gate (they would be silently skipped). Empty keys like `coverage: ""` from old templates are allowed. Fold any extra checks (semgrep, smoke, shellcheck) into one of these—typically `build` for a smoke check or `lint` for static analysis. `scripts/verify-local.sh` is still here for work done outside the factory.
+
+### Gold Valley intake defaults (when an agent cannot ask)
+
+When initializing a Gold Valley repo and the agent cannot ask the user (unattended run, no form support), use these defaults:
+
+- **Intake mode:** `manual` (requests come through chat or `/factory-card`)
+- **Merge mode:** `advise` (the factory checks everything, the human merges)
+- **Base branch:** `test`
+- **Tier 0 auto-approve:** `false` (the human approves every spec)
+- **WIP limit:** `2`
+
+### Bot repos: setup recipe for clean checkouts
+
+Bot repos run Playwright e2e tests that clone Core into `.e2e/core/`. Lint commands that check Core imports fail on a clean checkout because `.e2e/core/` only exists after e2e setup runs.
+
+**Fix:** Clone Core at the pinned commit during lint if it is missing. The lint command must require the pinned commit, not the default branch tip:
+
+```bash
+# In package.json scripts (lint:prepare) or Makefile
+# CORE_SHA must be set in the bot's config or environment—lint fails if unset.
+[ -z "$CORE_SHA" ] && echo "CORE_SHA not set" >&2 && exit 1
+if [ ! -d .e2e/core ]; then
+  git clone --depth 1 git@github.com:goldvalleysolutions/gvs-core-bot.git .e2e/core
+fi
+git -C .e2e/core fetch --depth 1 origin "$CORE_SHA"
+git -C .e2e/core checkout "$CORE_SHA"
+npm run lint:actual
+```
+
+This matches the existing bot configs, which clone Core and check out a pinned SHA. Using the default branch tip would let lint pass against Core code the bot was never tested with.
+
+For gitleaks, keep the default rules and add an allowlist for `.e2e/`:
+
+```toml
+# .gitleaks.toml
+[extend]
+useDefault = true
+
+[allowlist]
+paths = [
+  '''\.e2e/'''
+]
+```
+
+This keeps the default secret detection rules and allows the `.e2e/` directory (which is gitignored and may contain cloned Core with its own test fixtures).
+
+### Pinning: one factory commit for plugin and standards
+
+The plugin, shared standards, and AGENTS.md snippet must come from the same factory commit. `/factory-initialize` determines this automatically from the plugin's git checkout:
+
+```bash
+FACTORY_COMMIT=$(git -C "<plugin-root>/../.." rev-parse HEAD 2>/dev/null)
+```
+
+If the plugin is not a git checkout, initialize stops with an error—it cannot pin standards without knowing the factory commit.
+
+Initialize uses `FACTORY_COMMIT` for:
+1. `shared_standards.ref` in `config.yaml` (the commit SHA, not a branch name)
+2. The first line of each imported standard
+3. The AGENTS.md snippet
+
+This prevents drift (e.g., v1.0.0 plugin code with later standards). `/factory-reinitialize` refreshes standards from the configured ref; update `shared_standards.ref` to a new factory commit when you want to adopt changes.
+
+### Refreshing the installed factory
+
+For hosts without a plugin manager (Grok Build Terminal UI, GrokBot), the factory is a git clone at `~/.gvs-factory`.
+
+**Auto-refresh at run start.** When the clone is clean and can fast-forward to `origin/main`, the factory refreshes at the start of each run:
+```bash
+node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory
+```
+
+A clean detached checkout that is an ancestor of `origin/main` will fast-forward just like a branch. This keeps the installed factory on the releasable line.
+
+Refresh is skipped (exit 0, run continues) when:
+- The working tree has local changes
+- The clone has diverged (cannot fast-forward)
+- The clone is already up to date
+
+When skipped, the factory logs the reason and continues with the installed version.
+
+Each repo's `.factory/` profile and imported standards are separate—updating the engine does not update them. Run `/factory-reinitialize` per repo after updating the engine.
+
+When you upgrade the factory, update each repo's `shared_standards.ref` to the new commit and run `/factory-reinitialize` to refresh its standards.
 
 ## Day to day
 
@@ -58,10 +153,15 @@ shared_standards:
 ```markdown
 ## Software factory
 
-This repo uses the gvs-factory plugin (`factory@gvs-factory`). Start with `/factory-help`.
+This repo uses gvs-factory. Start with `/factory-help`.
 If `.factory/` isn't here yet, run `/factory-initialize` first, with Gold Valley's answers from
-gvs-factory's `docs/adopt.md`. If the plugin isn't installed, stop and say so. Don't work around the
-factory's gates.
+gvs-factory's `docs/adopt.md`. If the factory isn't available (no `/factory-help` skill, and no clone at
+`~/.gvs-factory`), stop and say so. Don't work around the factory's gates.
+
+**Plugin install** (Claude Code, Cursor, Grok Build Agents Window): the factory is `factory@gvs-factory`.
+**Clone install** (Grok Build Terminal UI, GrokBot): the factory is at `~/.gvs-factory/plugins/factory/`.
+Before the first factory command of a session, refresh the engine:
+`node ~/.gvs-factory/plugins/factory/scripts/factory.mjs refresh-factory`
 
 The repo's factory profile is `.factory/`:
 - standards in `.factory/knowledge/`, with Gold Valley's shared standards in `.factory/knowledge/shared/`;

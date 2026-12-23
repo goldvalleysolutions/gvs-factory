@@ -9,7 +9,7 @@ A software factory for coding agents. Give it a request (plain text, or a ticket
 
 You approve the spec once and answer the merge question. Everything in between runs on its own.
 
-**Version 1.0.0.** Built for Claude Code. Cursor, Grok Build and GrokBot use the same files through [`INSTALL.md`](INSTALL.md).
+**Version 1.0.0.** Works on Claude Code, Grok Build (Agents Window and Terminal UI), Cursor, and GrokBot. Install via your host's plugin system or as a clone; see [`INSTALL.md`](INSTALL.md).
 
 ## What you need
 
@@ -22,6 +22,8 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ## 1. Install the plugin (once per machine)
 
+### Claude Code
+
 In a terminal:
 
 ```bash
@@ -32,12 +34,37 @@ claude plugin list        # shows factory@gvs-factory, enabled
 
 Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory` and `/plugin install factory@gvs-factory`. Restart Claude Code afterwards.
 
-**On another agent** (Cursor, Grok Build, GrokBot), open your project and paste:
+### Grok Build (Agents Window)
 
-```text
-Install the GVS software factory in this project by following INSTALL.md in
-https://github.com/goldvalleysolutions/gvs-factory
+Import the plugin from Customize → Plugins → From GitHub Repository, using `github.com/goldvalleysolutions/gvs-factory`. The plugin's skills, hooks, and agents load automatically.
+
+### Grok Build (Terminal UI), GrokBot, or other hosts
+
+Clone the repo and symlink the skills:
+
+```bash
+git clone git@github.com:goldvalleysolutions/gvs-factory.git ~/.gvs-factory
+mkdir -p ~/.grok/skills
+ln -sf ~/.gvs-factory/plugins/factory/skills/* ~/.grok/skills/
 ```
+
+For hooks (blocks destructive git commands), create `~/.grok/hooks/factory.json`:
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Bash|Shell",
+      "hooks": [{ "type": "command", "command": "node ~/.gvs-factory/plugins/factory/hooks/guard.mjs" }]
+    }]
+  }
+}
+```
+
+The clone auto-refreshes from `origin/main` at the start of each factory run. See [`INSTALL.md`](INSTALL.md) for full details.
+
+### Cursor
+
+The plugin ships a `.cursor-plugin/plugin.json`. Install it through Cursor's plugin support.
 
 ## 2. Set up a project (once per project)
 

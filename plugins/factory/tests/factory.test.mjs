@@ -243,6 +243,44 @@ test("the gate reads its commands from the base branch", () => {
   assert.match(fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8"), /node check\.mjs/);
 });
 
+test("the gate fails on unknown command keys instead of silently ignoring them", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  // Add unknown command keys that the gate would have silently ignored before the fix
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\n  semgrep: semgrep scan\n  smoke: npm run smoke\npipeline:\n  base_branch: main\n  protected_paths: []\n");
+  commitAll(cwd, "config with unknown keys");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("c1", "t", {}, cwd);
+  // Make a change so there's something to commit
+  write(cwd, "app.js", "export const a = 99;\n");
+  commitAll(cwd, "ready to gate");
+  const g = f.gate("c1", {}, cwd);
+  assert.equal(g.code, f.EXIT.gate);
+  assert.match(g.message, /unknown commands/);
+  const md = fs.readFileSync(path.join(cwd, ".factory/state/work/c1/gate-r1.md"), "utf8");
+  assert.match(md, /semgrep/);
+  assert.match(md, /smoke/);
+  assert.match(md, /The gate runs only: install, lint, typecheck, test, e2e, build, audit, secrets/);
+});
+
+test("the gate allows empty unknown keys like coverage: '' from old templates", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  // Empty unknown keys (from old templates) are harmless - they run nothing, so no command is silently skipped.
+  // Six repos already have coverage: "" in their configs; breaking them would be disruptive.
+  write(cwd, ".factory/config.yaml", "commands:\n  test: node check.mjs\n  coverage: ''\npipeline:\n  base_branch: main\n  protected_paths: []\n");
+  commitAll(cwd, "config with empty coverage key");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("c1", "t", {}, cwd);
+  write(cwd, "app.js", "export const a = 100;\n");
+  commitAll(cwd, "ready to gate");
+  const g = f.gate("c1", {}, cwd);
+  // Empty unknown key should NOT cause a failure - only non-empty unknown keys are rejected
+  assert.equal(g.code, 0);
+});
+
 test("the gate's verdict survives the factory's own records but not code changes", () => {
   const cwd = repo();
   toBuild(cwd, "c1");
@@ -574,6 +612,55 @@ test("board.json tracks every item and the server serves it read-only", async ()
   server.close();
 });
 
+test("refresh-factory updates a clean clone, skips dirty ones, and exits 0 for skips", () => {
+  // Set up a "factory repo" with an origin: first create with init, then set up bare
+  const originSrc = tmp();
+  sh(originSrc, "init", "-q", "-b", "main");
+  sh(originSrc, "config", "user.email", "t@example.com");
+  sh(originSrc, "config", "user.name", "t");
+  write(originSrc, "README.md", "v1");
+  sh(originSrc, "add", "README.md");
+  sh(originSrc, "commit", "-qm", "v1");
+  // Create a bare origin from it
+  const origin = tmp();
+  sh(origin, "clone", "-q", "--bare", originSrc, ".");
+  // Clone to a "factory" directory
+  const factory = tmp();
+  sh(factory, "clone", "-q", origin, ".");
+  sh(factory, "config", "user.email", "t@example.com");
+  sh(factory, "config", "user.name", "t");
+  // Clone is up to date with origin/main: skipped but exit 0
+  let r = f.refreshFactory(factory);
+  assert.equal(r.reason, "up to date", r.message);
+  assert.equal(r.skipped, true);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", factory]).status, 0, "up to date exits 0");
+  // Push a new commit to origin via another clone
+  const clone2 = tmp();
+  sh(clone2, "clone", "-q", origin, ".");
+  sh(clone2, "config", "user.email", "t@example.com");
+  sh(clone2, "config", "user.name", "t");
+  write(clone2, "README.md", "v2");
+  sh(clone2, "add", "README.md");
+  sh(clone2, "commit", "-qm", "v2");
+  sh(clone2, "push", "-q");
+  // Factory can fast-forward: success, exit 0
+  r = f.refreshFactory(factory);
+  assert.equal(r.refreshed, true, r.message);
+  assert.equal(r.skipped, false);
+  assert.match(r.message, /updated/);
+  // Now make factory dirty: skipped but exit 0
+  write(factory, "local.txt", "local changes");
+  r = f.refreshFactory(factory);
+  assert.equal(r.reason, "dirty", r.message);
+  assert.equal(r.skipped, true);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", factory]).status, 0, "dirty exits 0");
+  // Non-existent path: failure, exit 1
+  r = f.refreshFactory("/nonexistent/path");
+  assert.equal(r.reason, "not found");
+  assert.equal(r.skipped, false);
+  assert.equal(spawnSync("node", [CLI, "refresh-factory", "/nonexistent/path"]).status, 1, "not found exits 1");
+});
+
 test("guardrails", () => {
   for (const c of ["git push --force", "git push -f origin x", "git push origin main", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "rm -rf /", "rm -rf .git", "gh pr merge 3 --squash"])
     assert.equal(f.guard(c).blocked, true, c);
@@ -598,11 +685,39 @@ test("CLI exit codes follow the host contract", () => {
   assert.match(run("status", "--brief").stdout, /c1 · intake · waiting/);
 });
 
-test("guard hook reads the host's JSON and exits 2 on a blocked command", () => {
+test("guard hook reads Claude Code PreToolUse JSON and exits 2 on a blocked command", () => {
   const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Claude Code PreToolUse: { tool_input: { command: "..." } }
   const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "git reset --hard" } }) });
   assert.equal(blocked.status, 2);
   const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build preToolUse snake_case JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build preToolUse snake_case: { tool_name: "Shell", tool_input: { command: "..." } }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "git push --force origin main" } }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ tool_name: "Shell", tool_input: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build preToolUse camelCase JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build preToolUse camelCase: { toolName: "run_terminal_cmd", toolInput: { command: "..." } }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ hookEventName: "pre_tool_use", toolName: "run_terminal_cmd", toolInput: { command: "git push --force origin main" } }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ hookEventName: "pre_tool_use", toolName: "run_terminal_cmd", toolInput: { command: "npm test" } }) });
+  assert.equal(fine.status, 0);
+});
+
+test("guard hook reads Grok Build beforeShellExecution JSON and exits 2 on a blocked command", () => {
+  const hook = path.resolve(import.meta.dirname, "../hooks/guard.mjs");
+  // Grok Build beforeShellExecution: { command: "...", cwd: "..." }
+  const blocked = spawnSync("node", [hook], { input: JSON.stringify({ command: "git push --force origin feat" }) });
+  assert.equal(blocked.status, 2);
+  const fine = spawnSync("node", [hook], { input: JSON.stringify({ command: "npm test", cwd: "/home/user/project" }) });
   assert.equal(fine.status, 0);
 });
 
