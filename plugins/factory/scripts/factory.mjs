@@ -65,8 +65,32 @@ const refuse = (msg) => {
   throw new Refused(msg);
 };
 
-export function isProtectedBase(branch) {
-  return PROTECTED_BASES.includes(String(branch ?? "").trim().toLowerCase());
+// Strip ref and remote prefixes so `refs/heads/main`, `origin/main` and `main` compare equal.
+export function normalizeBranchName(branch) {
+  let s = String(branch ?? "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (/^refs\/heads\//i.test(s)) s = s.slice("refs/heads/".length);
+  else if (/^refs\/remotes\//i.test(s)) s = s.replace(/^refs\/remotes\/[^/]+\//i, "");
+  else if (/^origin\//i.test(s)) s = s.slice("origin/".length);
+  return s.replace(/\/+$/, "").toLowerCase();
+}
+
+export function repoDefaultBranch(cwd) {
+  if (!cwd || !vcs.hasGit(cwd)) return null;
+  const r = git(cwd, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
+  if (r.ok && r.out) return normalizeBranchName(r.out);
+  const r2 = git(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD");
+  if (r2.ok && r2.out && r2.out !== "origin/HEAD") return normalizeBranchName(r2.out);
+  return null;
+}
+
+export function isProtectedBase(branch, cwd) {
+  const name = normalizeBranchName(branch);
+  if (!name) return false;
+  if (PROTECTED_BASES.includes(name)) return true;
+  const def = repoDefaultBranch(cwd);
+  return !!(def && name === def);
 }
 
 export function unattendedEnabled(cwd) {
@@ -821,6 +845,21 @@ export function setStage(id, stage, { note } = {}, cwd) {
     const limit = Number(readConfig(cwd)?.pipeline?.review_rounds ?? 3) + (s.extraRounds ?? 0);
     if (s.round >= limit) {
       s.roundsExhausted = true;
+      s.status = "waiting";
+      setHumanMessage(
+        s,
+        {
+          kind: "decision",
+          summary: `Round limit reached on “${s.title}”: ${s.round} of ${limit} rounds used.`,
+          body: [
+            `Work item \`${s.id}\` has used every review round.`,
+            "Choose whether to grant one more build round, accept the current result, or reject the item.",
+          ].join("\n"),
+          howToAnswer: `Reply on this channel. To grant a round, the host records the answer with \`answer ${id} <qid> <text> --grant-round\` then resumes. Reject with \`reject ${id} <reason>\`.`,
+          choices: ["Grant another round", "Accept the current result", "Reject"],
+        },
+        cwd,
+      );
       writeState(s, cwd);
       refuse(`round ${s.round} of ${limit} used; ask the human (\`ask ${id} …\`) or \`fail ${id} <reason>\``);
     }
@@ -1169,8 +1208,13 @@ export function decide(id, cwd) {
   s.decision = { rules: verdict, mode: p.mode, reasons, commit, at: now() };
   const base = readConfig(cwd)?.pipeline?.base_branch || "main";
   const unattended = unattendedEnabled(cwd);
+  const prBase = s.delivery?.base;
+  const prBaseOk =
+    prBase &&
+    normalizeBranchName(prBase) === normalizeBranchName(base) &&
+    !isProtectedBase(prBase, cwd);
   const canAutoMerge =
-    unattended && verdict === "PASS" && !isProtectedBase(base) && p.mode !== "off";
+    unattended && verdict === "PASS" && !isProtectedBase(base, cwd) && prBaseOk && p.mode !== "off";
   if (canAutoMerge) {
     clearHumanMessage(s);
   } else if (p.mode !== "off") {
@@ -1187,7 +1231,8 @@ export function decide(id, cwd) {
         body: [
           `Work item \`${s.id}\` is at ship.`,
           s.pr ? `Delivery: ${s.pr}` : "Delivery is ready; reference will appear once opened.",
-          `Base branch: \`${base}\`${isProtectedBase(base) ? " (protected — unattended mode never merges here)" : ""}.`,
+          `Base branch: \`${base}\`${isProtectedBase(base, cwd) ? " (protected — unattended mode never merges here)" : ""}.`,
+          prBase ? `Pull request base: \`${prBase}\`.` : "Pull request base was not recorded; unattended mode cannot merge until it is.",
           "",
           "Policy check:",
           reasonLines,
@@ -1237,19 +1282,25 @@ export function deliver(id, cwd) {
   return {
     state: s,
     code: EXIT.ok,
-    message: `Ready to deliver: open ${d.branch ? `${d.branch} into ${d.base}` : "the change"} titled "${d.title}", with ${d.description} as the description and the evidence attached, then \`delivered ${id} <reference>\``,
+    message: `Ready to deliver: open ${d.branch ? `${d.branch} into ${d.base}` : "the change"} titled "${d.title}", with ${d.description} as the description and the evidence attached, then \`delivered ${id} <reference> --base <pr-base>\``,
   };
 }
 
 // The harness reports where the change was delivered: a PR URL, a merge request id, a patch reference.
-export function delivered(id, ref, cwd) {
+// `--base` is the branch the pull request actually targets; unattended merge requires it.
+export function delivered(id, ref, cwd, { base } = {}) {
   if (!ref || !String(ref).trim()) refuse(`\`delivered ${id}\` needs the delivery's reference, such as the PR URL`);
   const s = readState(id, cwd);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be delivered`);
   s.pr = String(ref).trim();
-  s.delivery = { ...(s.delivery ?? {}), ref: s.pr, deliveredAt: now() };
+  s.delivery = {
+    ...(s.delivery ?? {}),
+    ref: s.pr,
+    deliveredAt: now(),
+    ...(base ? { base: String(base).trim() } : {}),
+  };
   if (s.status === "waiting-delivery") s.status = "running";
-  s.history.push({ at: now(), stage: "ship", note: `delivered ${s.pr}` });
+  s.history.push({ at: now(), stage: "ship", note: `delivered ${s.pr}${base ? ` into ${base}` : ""}` });
   writeState(s, cwd);
   return { state: s, code: EXIT.ok };
 }
@@ -1264,10 +1315,42 @@ export function merge(id, { human = false } = {}, cwd) {
   const cfg = readConfig(cwd);
   const base = cfg?.pipeline?.base_branch || "main";
   const unattended = unattendedEnabled(cwd);
+  const prBase = s.delivery?.base;
+  const askHuman = (why) => {
+    setHumanMessage(
+      s,
+      {
+        kind: "merge",
+        summary: `Merge of “${s.title}” needs your decision.`,
+        body: [
+          `Work item \`${s.id}\` cannot be auto-merged.`,
+          why,
+          s.pr ? `Delivery: ${s.pr}` : "",
+          `Configured base: \`${base}\`.`,
+          prBase ? `Pull request base: \`${prBase}\`.` : "Pull request base was not recorded.",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        howToAnswer: `Reply “Merge” or “Not yet”. On Merge the host records the answer and runs \`merge ${id} --human\`, then merges.`,
+        choices: ["Merge", "Not yet"],
+      },
+      cwd,
+    );
+    writeState(s, cwd);
+    refuse(why);
+  };
   if (p.mode === "off") refuse("merge-policy mode is off: the human merges, and the harness records it with `merged`");
-  if (!human && unattended && isProtectedBase(base))
-    refuse(`unattended mode never merges into ${base}; ask the human, then \`merge ${id} --human\` on their yes`);
-  const unattendedMayMerge = unattended && !isProtectedBase(base);
+  if (!human && unattended && isProtectedBase(base, cwd))
+    askHuman(`unattended mode never merges into ${normalizeBranchName(base) || base}; ask the human, then \`merge ${id} --human\` on their yes`);
+  if (!human && unattended) {
+    if (!prBase)
+      askHuman(`unattended merge needs the pull request's base branch; record it with \`delivered ${id} <ref> --base <branch>\``);
+    if (isProtectedBase(prBase, cwd))
+      askHuman(`unattended mode never merges into ${normalizeBranchName(prBase) || prBase}; the pull request targets a protected or default branch`);
+    if (normalizeBranchName(prBase) !== normalizeBranchName(base))
+      askHuman(`the pull request targets ${prBase}, which differs from the configured base ${base}`);
+  }
+  const unattendedMayMerge = unattended && !isProtectedBase(base, cwd);
   if (!human && p.mode !== "auto" && !unattendedMayMerge)
     refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
@@ -1291,7 +1374,7 @@ export function merge(id, { human = false } = {}, cwd) {
     by = "policy";
   }
   if (!s.gate?.synced || !gateHolds(s, cwd)) refuse(`run \`gate ${id} --sync\` again: the code changed since the last synced gate`);
-  s.mergeApproved = { by, ref: s.pr, method: p.merge_method || "squash", revision: s.gate.commit, at: now(), base };
+  s.mergeApproved = { by, ref: s.pr, method: p.merge_method || "squash", revision: s.gate.commit, at: now(), base: prBase || base };
   clearHumanMessage(s);
   s.status = "waiting-merge";
   writeState(s, cwd);
@@ -1320,6 +1403,7 @@ export function approvedMerges(cwd) {
   try {
     return listItems(cwd)
       .filter((x) => x.status === "waiting-merge" && x.mergeApproved?.ref)
+      .filter((x) => !(x.mergeApproved.by === "unattended" && isProtectedBase(x.mergeApproved.base, cwd)))
       .flatMap((x) => [x.mergeApproved.ref, x.mergeApproved.ref.match(/\/pull\/(\d+)/)?.[1]].filter(Boolean));
   } catch {
     return [];
@@ -1381,14 +1465,20 @@ export function waitingOn(s, cwd) {
   if (open.length) return `answers to ${open.map((q) => q.id).join(", ")}`;
   if (s.status === "waiting-delivery") return "delivery of the change";
   if (s.status === "waiting-merge") return `the merge of ${s.pr}`;
+  if (s.roundsExhausted && s.message) return "a decision on the round limit";
   if (s.stage === "ship" && s.status !== "done" && s.decision) {
     if (s.decision.rules === "PASS" && s.decision.mode === "auto") return null;
     // Unattended may clear a PASS merge into a non-protected base without asking.
+    const cfgBase = cwd ? readConfig(cwd)?.pipeline?.base_branch || "main" : "main";
+    const prBase = s.delivery?.base;
     if (
       s.decision.rules === "PASS" &&
       cwd &&
       unattendedEnabled(cwd) &&
-      !isProtectedBase(readConfig(cwd)?.pipeline?.base_branch || "main")
+      !isProtectedBase(cfgBase, cwd) &&
+      prBase &&
+      !isProtectedBase(prBase, cwd) &&
+      normalizeBranchName(prBase) === normalizeBranchName(cfgBase)
     )
       return null;
     return "your merge";
@@ -1408,6 +1498,7 @@ export function handoff(id, cwd) {
   else if (s.status === "waiting-approval") (needs = "approval"), (next = `/factory-approve ${id}`);
   else if (s.status === "budget-stop") needs = "budget";
   else if (open.length) needs = "answers";
+  else if (s.roundsExhausted && s.message) (needs = "answers"), (next = `/factory-resume ${id}`);
   else if (s.status === "waiting-delivery") {
     needs = "delivery";
     const f = path.join(workDir(id, cwd), "delivery.json");
@@ -1881,7 +1972,7 @@ async function main(argv) {
       return out(deliver(rest[0]));
     case "delivered":
     case "pr":
-      return out(delivered(rest[0], rest.slice(1).join(" ")));
+      return out(delivered(rest[0], rest.slice(1).join(" "), undefined, { base: flags.base }));
     case "merged":
       return out(merged(rest[0]));
     case "migrate-state": {

@@ -61,7 +61,7 @@ node <plugin-root>/scripts/factory.mjs handoff <id> --json
 | --- | --- |
 | `answers` | Deliver `message` (or each question with its choices) to the human. Record each reply with `answer <id> <qid> <text>`, then send `next`. |
 | `approval` | Deliver `message`. Show the spec's summary, acceptance criteria and estimate. On a yes, send `next` (`/factory-approve <id>`). |
-| `delivery` | Deliver the change described in `delivery` with what you have: push `branch` and open a PR into `base` titled `title`, with the `description` file as its body and the `evidence` files attached (or your code host's equivalent). Record it with `delivered <id> <reference>`, then send `next`. |
+| `delivery` | Deliver the change described in `delivery` with what you have: push `branch` and open a PR into `base` titled `title`, with the `description` file as its body and the `evidence` files attached (or your code host's equivalent). Record it with `delivered <id> <reference> --base <pr-base>` (the branch the PR actually targets), then send `next`. |
 | `review` | Deliver `message` — the delivery waits on the human. Watch it: when they merge it, report `merged <id>`; when they tell the factory to merge, record it with `answer` and send `/factory-resume <id>`; when they close it, `reject <id> <reason>`. |
 | `merge` | The factory has cleared the merge: `merge` gives the reference, method and revision. Merge exactly that, then report `merged <id>`. If the merge fails (a conflict, a check), send `/factory-resume <id>` with the reason. |
 | `budget` | Deliver `message`. Continue only with a raised estimate, recorded through `/factory-resume <id>`. |
@@ -93,7 +93,7 @@ Whenever the factory needs a person, the engine writes a structured message into
   - The factory builds the option the human chose and nothing more.
 - **Approval:** `/factory-approve <id>`, or `approve <id>` followed by `/factory-resume <id>`.
 - **Cost, time and tokens:** after each run, report what you measured with `spend <id> <usd> --minutes <n> [--tokens <n>]`. Budget stops are only as good as these figures. Without spend reports, the agent records its own estimates, which ran about 25% low in our evaluations. Token counts appear in status and handoff only when you pass `--tokens`; otherwise they stay `unavailable` — never invent them. Wall-clock per stage is derived from the item's event timestamps.
-- **Delivery:** `needs: delivery` comes with the delivery itself (title, revision, branch, base, the description file, evidence files). Deliver it with what you have, then record its reference with `delivered <id> <reference>`.
+- **Delivery:** `needs: delivery` comes with the delivery itself (title, revision, branch, base, the description file, evidence files). Deliver it with what you have, then record its reference and the PR's real base with `delivered <id> <reference> --base <pr-base>`. Unattended merge refuses, and writes a human message, when that base is missing, protected, the repository default branch, or different from `pipeline.base_branch`.
 - **Merging:** `needs: merge` means the factory has cleared the merge (`merge` in the handoff names the reference and method). Merge it, then report `merged <id>`. When the human merges on their own, report that the same way. If the factory won't merge it (policy off, or left with the human), the item ends with `done <id>`.
 - **A delegate answering for the human** (a PO bot, a teammate): the answers count only if the human named that delegate. Mark them as the delegate's, so the record shows who decided.
 
@@ -154,9 +154,9 @@ Set `pipeline.unattended: true` in `.factory/config.yaml` when a run should cont
 
 With unattended on:
 - The factory **auto-approves** the spec (recorded as `approvedBy: unattended`) and continues into build.
-- At ship, when merge-policy rules **PASS** and `pipeline.base_branch` is **not** `main` / `master` / `production` / `prod`, it clears the merge itself (`mergeApproved.by: unattended`). The harness merges into that base (typically `test`), then `merged <id>`.
-- It still **stops and writes a message** for: budget stops, round limits, merge-policy escalations, merges into a protected base, product decisions, and anything else that needs a person. That stop always exposes `handoff.message` for the host to deliver — never a silent wait.
-- **Never** merges into `main` / `master` / `production` / `prod`, and never publishes production. Those stay a human decision even with unattended on.
+- At ship, when merge-policy rules **PASS**, the recorded pull-request base matches `pipeline.base_branch`, and that base is **not** protected (`main` / `master` / `production` / `prod`, including `refs/heads/…` and `origin/…` forms, and the repository default branch), it clears the merge itself (`mergeApproved.by: unattended`). The harness merges into that base (typically `test`), then `merged <id>`.
+- It still **stops and writes a message** for: budget stops, round limits, merge-policy escalations, merges into a protected or default base, a PR whose real base differs from config, product decisions, and anything else that needs a person. That stop always exposes `handoff.message` for the host to deliver — never a silent wait.
+- **Never** merges into `main` / `master` / `production` / `prod` or the repository default branch, and never publishes production. Those stay a human decision even with unattended on.
 
 Without unattended (default), behaviour is unchanged: tier-0 may self-approve only when `auto_approve_tier0` is true; advise mode asks before every merge; auto mode merges only when policy and the approver both pass.
 

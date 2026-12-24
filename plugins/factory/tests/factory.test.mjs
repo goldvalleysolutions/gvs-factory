@@ -149,6 +149,12 @@ test("review rounds are capped, and only a granted round goes past the cap, one 
   f.gate("c1", {}, cwd);
   f.setStage("c1", "test", {}, cwd);
   assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  const roundStop = f.handoff("c1", cwd);
+  assert.equal(roundStop.needs, "answers");
+  assert.ok(roundStop.message, "round-limit stop writes a relayable message");
+  assert.equal(roundStop.message.kind, "decision");
+  assert.match(roundStop.message.summary, /Round limit/);
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/state/work/c1/message.md")));
   f.ask("c1", "Two rounds failed on T3. Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
   // An answer that doesn't ask for a round grants nothing.
   f.answer("c1", "Q1", "Use your judgement", {}, cwd);
@@ -1008,7 +1014,7 @@ test("unattended mode auto-merges into test when rules PASS, never into main", (
   write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
   f.gate("c1", { sync: true }, cwd);
   f.deliver("c1", cwd);
-  f.delivered("c1", "https://github.com/o/r/pull/42", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/42", cwd, { base: "test" });
   const d = f.decide("c1", cwd);
   assert.match(d.message, /PASS/);
   assert.equal(f.handoff("c1", cwd).message, null, "no human message when unattended can merge");
@@ -1029,6 +1035,108 @@ test("unattended mode auto-merges into test when rules PASS, never into main", (
   assert.ok(f.isProtectedBase("main"));
   assert.ok(f.isProtectedBase("production"));
   assert.equal(f.isProtectedBase("test"), false);
+  assert.ok(f.isProtectedBase("refs/heads/main"));
+  assert.ok(f.isProtectedBase("origin/main"));
+  assert.equal(f.normalizeBranchName("refs/heads/main"), "main");
+  assert.equal(f.normalizeBranchName("origin/main"), "main");
+});
+
+test("unattended merge refuses refs/heads/main, origin/main, and a default branch named trunk", () => {
+  assert.ok(f.isProtectedBase("refs/heads/MAIN"));
+  assert.ok(f.isProtectedBase("origin/master"));
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: refs/heads/main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "protected ref config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/77", cwd, { base: "refs/heads/main" });
+  f.decide("c1", cwd);
+  assert.ok(f.handoff("c1", cwd).message, "protected ref base writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into main/);
+  assert.equal(f.guard("gh pr merge 77 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+
+  const cwd2 = repo();
+  write(
+    cwd2,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: origin/main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd2, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd2, "checkout", "-q", "main");
+  commitAll(cwd2, "origin main config");
+  sh(cwd2, "remote", "add", "origin", cwd2);
+  sh(cwd2, "fetch", "-q", "origin");
+  sh(cwd2, "checkout", "-q", "factory/c1");
+  sh(cwd2, "merge", "-q", "main");
+  shipped(cwd2, "c1");
+  write(cwd2, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd2);
+  f.deliver("c1", cwd2);
+  f.delivered("c1", "https://github.com/o/r/pull/78", cwd2, { base: "origin/main" });
+  f.decide("c1", cwd2);
+  assert.throws(() => f.merge("c1", {}, cwd2), /never merges into main/);
+
+  const cwd3 = repo();
+  write(
+    cwd3,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd3, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd3, "checkout", "-q", "main");
+  commitAll(cwd3, "trunk default");
+  sh(cwd3, "branch", "-qf", "trunk");
+  sh(cwd3, "update-ref", "refs/remotes/origin/trunk", "refs/heads/trunk");
+  sh(cwd3, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  sh(cwd3, "checkout", "-q", "factory/c1");
+  sh(cwd3, "merge", "-q", "main");
+  shipped(cwd3, "c1");
+  write(cwd3, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd3);
+  f.deliver("c1", cwd3);
+  f.delivered("c1", "https://github.com/o/r/pull/79", cwd3, { base: "trunk" });
+  f.decide("c1", cwd3);
+  assert.equal(f.repoDefaultBranch(cwd3), "trunk");
+  assert.ok(f.isProtectedBase("trunk", cwd3));
+  assert.throws(() => f.merge("c1", {}, cwd3), /never merges into trunk/);
+  assert.ok(f.handoff("c1", cwd3).message);
+});
+
+test("unattended merge refuses a PR whose real base is protected or differs from config", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "test base");
+  sh(cwd, "branch", "-qf", "test");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/77", cwd, { base: "main" });
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.ok(h.message, "mismatch writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /protected|differs/);
+  assert.equal(f.readState("c1", cwd).status !== "waiting-merge", true);
+  assert.equal(f.guard("gh pr merge 77 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
 });
 
 test("advise mode after decide writes a message so the wait is never silent", () => {
@@ -1095,6 +1203,68 @@ test("doctor reports docker available via sudo when only sudo -n docker works", 
   assert.ok(docker);
   assert.ok(["ok", "missing", "not-running", "not-needed"].includes(docker.status));
   if (docker.via === "sudo") assert.match(docker.message, /sudo -n docker/);
+});
+
+test("verify-local.sh extracts published host ports from quoted, IP-prefixed and unquoted mappings", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const dir = tmp();
+  const forms = [
+    ['quoted', 'services:\n  app:\n    ports:\n      - "8092:80"\n'],
+    ['ip', 'services:\n  app:\n    ports:\n      - "127.0.0.1:8092:80"\n'],
+    ['unquoted', "services:\n  app:\n    ports:\n      - 8092:80\n"],
+  ];
+  for (const [name, yaml] of forms) {
+    const file = path.join(dir, `${name}.yml`);
+    fs.writeFileSync(file, yaml);
+    const r = spawnSync("bash", [script, "--compose-ports", file], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "8092", `${name} mapping should yield host port 8092, got ${JSON.stringify(r.stdout)}`);
+  }
+});
+
+test("verify-local.sh reports a busy published host port and leaves the occupant running", async () => {
+  const net = await import("node:net");
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const occupant = net.createServer();
+  await new Promise((resolve, reject) => {
+    occupant.listen(0, "127.0.0.1", resolve);
+    occupant.on("error", reject);
+  });
+  const port = occupant.address().port;
+  const work = tmp();
+  sh(work, "init", "-q", "-b", "main");
+  sh(work, "config", "user.email", "t@example.com");
+  sh(work, "config", "user.name", "t");
+  fs.writeFileSync(path.join(work, "compose.yaml"), `services:\n  app:\n    image: alpine\n    ports:\n      - "${port}:80"\n`);
+  fs.writeFileSync(path.join(work, ".verify-local.env"), "VERIFY_COMPOSE_TEST=true\nVERIFY_E2E_CMD=true\n");
+  fs.writeFileSync(path.join(work, "README.md"), "t\n");
+  sh(work, "add", "-A");
+  sh(work, "commit", "-qm", "compose");
+
+  const bindir = tmp();
+  const log = path.join(bindir, "docker.log");
+  fs.writeFileSync(
+    path.join(bindir, "docker"),
+    `#!/bin/sh\necho "$@" >> "${log}"\ncase "$1" in\n  info) exit 0 ;;\n  ps) echo "0.0.0.0:${port}->80/tcp"; exit 0 ;;\n  *) exit 0 ;;\nesac\n`,
+  );
+  fs.chmodSync(path.join(bindir, "docker"), 0o755);
+
+  try {
+    const r = spawnSync("bash", [script], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bindir}:${process.env.PATH}` },
+    });
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.match(out, new RegExp(`host port ${port} is already`));
+    assert.match(out, /Leave it running/);
+    assert.notEqual(r.status, 0);
+    assert.equal(occupant.listening, true, "the occupant on the published port must keep running");
+    const dockerLog = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+    assert.doesNotMatch(dockerLog, /\bstop\b|\brm\b|\bkill\b/);
+  } finally {
+    occupant.close();
+  }
 });
 
 test("verify-local.sh detects compose conflicts without stopping containers", () => {

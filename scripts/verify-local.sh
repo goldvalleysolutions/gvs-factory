@@ -20,11 +20,19 @@
 set -u
 
 ALLOW_MISSING=0
+PRINT_COMPOSE_PORTS=""
 for arg in "$@"; do
   case "$arg" in
     --allow-missing) ALLOW_MISSING=1 ;;
+    --compose-ports)
+      PRINT_COMPOSE_PORTS=next
+      ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 1 ;;
+    *)
+      if [ "$PRINT_COMPOSE_PORTS" = next ]; then PRINT_COMPOSE_PORTS=$arg
+      else echo "unknown argument: $arg" >&2; exit 1
+      fi
+      ;;
   esac
 done
 
@@ -154,11 +162,33 @@ docker_missing() {
   if [ "$DOCKER_OK" = none ]; then missing docker; else missing docker "daemon not reachable"; fi
 }
 
+# Host port from a compose ports list item. Handles:
+#   - "8092:80"   - '8092:80'   - 8092:80
+#   - "127.0.0.1:8092:80"   - 127.0.0.1:8092:80
+compose_host_port_from_line() {
+  local line=$1
+  line=${line%%#*}
+  line=$(printf '%s' "$line" | tr -d "\"'")
+  if [[ "$line" =~ (^|[[:space:]-])(([0-9]+\.){3}[0-9]+:)?([0-9]+):([0-9]+)(/[A-Za-z0-9]+)?([[:space:]]|$) ]]; then
+    printf '%s' "${BASH_REMATCH[4]}"
+    return 0
+  fi
+  return 1
+}
+
+compose_published_host_ports() {
+  local file=$1 line port
+  while IFS= read -r line || [ -n "$line" ]; do
+    port=$(compose_host_port_from_line "$line") || continue
+    [ -n "$port" ] && printf '%s\n' "$port"
+  done < "$file"
+}
+
 # Before bringing a verify stack up, detect conflicts with a running demo (fixed
 # container_name or published host ports). Prefer leaving the demo running: fail
 # with a clear message that names the conflict instead of forcing it down.
 compose_conflict_check() {
-  local file=$1 line name port proto conflict=""
+  local file=$1 line name port conflict=""
   local -a names=() ports=()
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -168,12 +198,10 @@ compose_conflict_check() {
         name=$(printf '%s' "$name" | tr -d '[:space:]"'"'")
         [ -n "$name" ] && names+=("$name")
         ;;
-      *\"[0-9]*:*\"*|*\'[0-9]*:*\'*|[0-9]*:[0-9]*)
-        # published host port forms: "8080:80", '8080:80', 8080:80
-        port=$(printf '%s' "$line" | sed -n 's/.*["'\'']*\([0-9][0-9]*\):[0-9][0-9]*.*/\1/p' | head -1)
-        [ -n "$port" ] && ports+=("$port")
-        ;;
     esac
+    port=$(compose_host_port_from_line "$line") || true
+    [ -n "${port:-}" ] && ports+=("$port")
+    port=""
   done < "$file"
   for name in "${names[@]:-}"; do
     [ -z "$name" ] && continue
@@ -206,6 +234,11 @@ compose_conflict_check() {
   fi
   return 0
 }
+
+if [ -n "$PRINT_COMPOSE_PORTS" ] && [ "$PRINT_COMPOSE_PORTS" != next ]; then
+  compose_published_host_ports "$PRINT_COMPOSE_PORTS"
+  exit 0
+fi
 
 # has_npm_script requires Node; returns false if Node unavailable
 has_npm_script() {
