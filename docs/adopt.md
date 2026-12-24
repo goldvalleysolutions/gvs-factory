@@ -14,12 +14,24 @@ That was v1, the seven `gvs-*` skills. It's retired; the last version is tag `v1
 
 Once per machine:
 
+**Claude Code:**
 ```bash
 claude plugin marketplace add goldvalleysolutions/gvs-factory
 claude plugin install factory@gvs-factory
 ```
 
 If v1 is installed, remove it first: `claude plugin uninstall gvs@gvs-factory-v1`.
+
+**Grok Build (command-line):** Point directly at the `plugins/factory` subdirectory:
+```bash
+grok plugin install <repo-path>/plugins/factory --trust
+# or, for a remote repository:
+grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory --trust
+```
+
+Installing from the repository root fails because there is no `plugin.json` at that level.
+
+**Clone install (Grok Build Terminal UI, GrokBot):** See [`INSTALL.md`](../INSTALL.md) for the full setup. Note that clone installs load the skills and guard hook but not the factory agents; the harness dispatches agents into fresh sessions or reads the agent file's body when it cannot start an agent (see `HARNESS.md`).
 
 ## Set up the repo
 
@@ -58,12 +70,14 @@ shared_standards:
 
 ### Gold Valley intake defaults (when an agent cannot ask)
 
-When initializing a Gold Valley repo and the agent cannot ask the user (unattended run, no form support), use these defaults:
+When initializing a Gold Valley repo and the agent cannot ask the user (no form support), use these defaults:
 
 - **Intake mode:** `manual` (requests come through chat or `/factory-card`)
 - **Merge mode:** `advise` (the factory checks everything, the human merges)
 - **Base branch:** `test`
 - **Tier 0 auto-approve:** `false` (the human approves every spec)
+- **Unattended:** `false` (turn on only when Mike has approved unattended runs for that project)
+- **Messaging owner:** `Mike`
 - **WIP limit:** `2`
 
 ### Bot repos: setup recipe for clean checkouts

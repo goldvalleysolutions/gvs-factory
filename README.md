@@ -13,12 +13,47 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ## What you need
 
-- **git and Node 20 or later.**
-- **A project that is a git repository** with an `origin` remote.
-- **Optional:**
-  - `gh`: opens GitHub PRs and reads GitHub Issues.
-  - gitleaks and Semgrep: secret and code scans. Without them, those checks are skipped with a note.
-  - Your agent's Trello, Atlassian (Jira), Linear or Figma connectors, if your work comes from there.
+### Required
+
+- **Node.js 20 or later.** The factory engine requires Node 20+. Without it, the factory cannot run.
+  - Install from [nodejs.org](https://nodejs.org/) or via [nvm](https://github.com/nvm-sh/nvm).
+
+### For complete verification (strongly recommended)
+
+- **gitleaks and Semgrep.** Security scanners for secret and code scanning.
+  - Without them, verification is **INCOMPLETE** (not PASS, not acceptable for merge).
+  - gitleaks: download from [github.com/gitleaks/gitleaks/releases](https://github.com/gitleaks/gitleaks/releases) to `~/.local/bin`.
+  - Semgrep: `pip install semgrep` (requires Python 3.10+). Install into `~/.local/bin` or a venv.
+
+### Optional
+
+- **git.** The default version control. Use `FACTORY_REVISION_CMD` for non-git repos.
+  - Install from [git-scm.com](https://git-scm.com/downloads).
+- **gh CLI.** Opens GitHub PRs and reads GitHub Issues.
+  - Install from [cli.github.com](https://cli.github.com/), then run `gh auth login`.
+- **Docker and Trivy.** Required only when the repo has a Dockerfile or compose file.
+  - Docker: [docs.docker.com/get-docker](https://docs.docker.com/get-docker/).
+  - Trivy: [aquasecurity.github.io/trivy](https://aquasecurity.github.io/trivy/latest/getting-started/installation/).
+- **Your agent's connectors** for Trello, Atlassian (Jira), Linear or Figma, if your work comes from there.
+
+### Checking dependencies
+
+Run `factory doctor` to check all dependencies and see what's missing or misconfigured. Node 20+ is required.
+
+```bash
+sh <plugin-root>/scripts/factory-wrapper.sh doctor
+```
+
+It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs). When Docker is installed but only reachable through `sudo -n docker`, doctor reports it as available via sudo. The doctor runs automatically at the start of each factory run.
+
+### Reduced mode
+
+When a dependency is missing, the factory keeps going where it can:
+- **Guard hook:** lets commands through with a warning that the guard is not protecting the session.
+- **Telemetry hook:** prints what was skipped (once per session) and continues.
+- **Engine:** without Node 20+ it cannot run at all; stops with a clear message and install guidance.
+- **Scanners:** if gitleaks or Semgrep is missing, verification is **INCOMPLETE** (not PASS, not FAIL). Work can continue, but a merge decision must not treat INCOMPLETE as passing.
+- **Version control:** without git, version-control checks are marked "not checked" instead of failing. Use `FACTORY_REVISION_CMD` to provide revision ids.
 
 ## 1. Install the plugin (once per machine)
 
@@ -34,9 +69,21 @@ claude plugin list        # shows factory@gvs-factory, enabled
 
 Inside Claude Code, the same steps are `/plugin marketplace add goldvalleysolutions/gvs-factory` and `/plugin install factory@gvs-factory`. Restart Claude Code afterwards.
 
+### Grok Build (command-line plugin install)
+
+Point directly at the `plugins/factory` subdirectory, not the repository root:
+
+```bash
+grok plugin install <repo-path>/plugins/factory --trust
+# or, for a remote repository:
+grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory --trust
+```
+
+Installing from the repository root fails because there is no `plugin.json` at that level. The plugin's 21 skills, 5 agents and guard hook load automatically.
+
 ### Grok Build (Agents Window)
 
-Import the plugin from Customize → Plugins → From GitHub Repository, using `github.com/goldvalleysolutions/gvs-factory`. The plugin's skills, hooks, and agents load automatically.
+Import the plugin from Customize → Plugins → From GitHub Repository, using `github.com/goldvalleysolutions/gvs-factory`. The plugin's skills, hooks and agents load automatically.
 
 ### Grok Build (Terminal UI), GrokBot, or other hosts
 
@@ -59,6 +106,8 @@ For hooks (blocks destructive git commands), create `~/.grok/hooks/factory.json`
   }
 }
 ```
+
+**Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). A clone install still works: the harness dispatches agents into fresh sessions, or when it cannot start an agent, it reads the agent file's body and starts a new session with it (see `plugins/factory/HARNESS.md`).
 
 The clone auto-refreshes from `origin/main` at the start of each factory run. See [`INSTALL.md`](INSTALL.md) for full details.
 
@@ -105,9 +154,9 @@ The argument can also be a ticket URL or id. What happens:
 2. **Spec and estimate.** It shows the acceptance criteria and a cost estimate. Approve with `/factory-approve <id>`, or ask for changes.
 3. **Build, test, review.** This runs on its own. Only a failing test, a critical or high finding, or a failed check sends work back, and a second round covers only what failed.
 4. **Pull request.** It opens a PR into your main branch with an explanation: what changed, why, how to check it yourself, and anything left open.
-5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking.
+5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking. With `pipeline.unattended: true` it can also auto-approve the spec and auto-merge into `test` when rules PASS — never into `main` or production.
 
-Whenever it stops, its last message says exactly what it needs. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
+Whenever it stops, it writes a relayable message (who it is for, what it needs, how to answer) into the handoff for the host to deliver — it never ends silently. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
 
 ### Tickets
 
@@ -147,7 +196,7 @@ It works through every ready ticket, each in a fresh context. Questions, approva
 
 ## Merging, budgets and safety
 
-- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default these always come to you:
+- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. `pipeline.unattended: true` auto-merges into a non-protected base (typically `test`) when rules PASS, and still asks — with a delivered message — when something escalates. By default these always come to you:
   - security, payments, data and infrastructure changes;
   - messages to real people, writing production data, making anything public, product decisions such as prices or public copy, and safety-critical logic;
   - edits to dependencies, CI or migrations;
