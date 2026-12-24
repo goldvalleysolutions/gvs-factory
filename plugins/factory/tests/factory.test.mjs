@@ -787,23 +787,38 @@ test("doctor CLI returns JSON with --json flag", () => {
   assert.ok("summary" in result, "JSON output has summary");
 });
 
-test("doctor formatDoctor produces readable output", () => {
+test("doctor formatDoctor produces readable output with optional scanner missing", () => {
   const result = {
     checks: [
       { name: "node", status: "ok", version: "20.0.0", message: "Node.js 20.0.0", required: true },
-      { name: "gitleaks", status: "missing", message: "gitleaks not installed", required: true, install: "https://example.com" },
+      { name: "gitleaks", status: "missing", message: "gitleaks not installed", required: false, install: "https://example.com" },
     ],
     issues: [{ name: "gitleaks", status: "missing" }],
-    hasRequiredIssues: true,
-    summary: "1 required dependency issue(s) found",
+    hasRequiredIssues: false,
+    summary: "All required dependencies OK; 1 optional issue(s)",
   };
   const output = f.formatDoctor(result);
   assert.match(output, /Factory Doctor/, "output has title");
   assert.match(output, /✓ node/, "shows checkmark for ok");
   assert.match(output, /✗ gitleaks/, "shows X for missing");
   assert.match(output, /Install:/, "shows install guidance");
-  assert.match(output, /Reduced mode/, "describes reduced mode");
+  assert.match(output, /Reduced mode: continuing/, "describes reduced mode continuation");
+  assert.match(output, /INCOMPLETE.*not PASS/, "explains INCOMPLETE verification");
   assert.match(output, /Do not use Homebrew/, "warns about Homebrew");
+});
+
+test("doctor formatDoctor stops only for Node issues", () => {
+  const result = {
+    checks: [
+      { name: "node", status: "too-old", version: "18.0.0", message: "Node.js 18.0.0 too old (requires 20+)", required: true },
+    ],
+    issues: [{ name: "node", status: "too-old", required: true }],
+    hasRequiredIssues: true,
+    summary: "1 required dependency issue(s) found",
+  };
+  const output = f.formatDoctor(result);
+  assert.match(output, /Node 20\+ is required/, "explains Node is required");
+  assert.match(output, /cannot run without it/, "explains factory cannot run");
 });
 
 test("doctor marks git as optional", () => {
@@ -823,12 +838,36 @@ test("doctor marks python as optional (for semgrep)", () => {
   assert.match(pythonCheck.message, /semgrep/, "python message mentions semgrep");
 });
 
+test("doctor marks gitleaks as optional (INCOMPLETE verification)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const gitleaksCheck = result.checks.find((c) => c.name === "gitleaks");
+  assert.equal(gitleaksCheck.required, false, "gitleaks should be optional");
+});
+
+test("doctor marks semgrep as optional (INCOMPLETE verification)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const semgrepCheck = result.checks.find((c) => c.name === "semgrep");
+  assert.equal(semgrepCheck.required, false, "semgrep should be optional");
+});
+
 test("node-check.sh detects node availability", () => {
   const checkScript = path.resolve(import.meta.dirname, "../scripts/node-check.sh");
   // Test that check_node function works (we're running in Node, so it should succeed)
   const r = spawnSync("sh", ["-c", `. "${checkScript}" && check_node && echo "NODE_CMD=$NODE_CMD"`], { encoding: "utf8" });
   assert.equal(r.status, 0, "check_node should succeed when node is available");
   assert.match(r.stdout, /NODE_CMD=node/, "NODE_CMD should be set to node");
+});
+
+test("node-check.sh has quiet mode", () => {
+  const checkScript = path.resolve(import.meta.dirname, "../scripts/node-check.sh");
+  // Test check_node_quiet succeeds silently
+  const r = spawnSync("sh", ["-c", `. "${checkScript}" && check_node_quiet && echo "quiet_ok"`], { encoding: "utf8" });
+  assert.equal(r.status, 0, "check_node_quiet should succeed");
+  assert.equal(r.stdout.trim(), "quiet_ok", "check_node_quiet should produce no extra output");
 });
 
 test("guard-wrapper.sh runs guard when node is available", () => {

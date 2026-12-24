@@ -9,7 +9,7 @@ argument-hint: <card id | url | audit finding group | request text>
 
 The engine is `node <plugin-root>/scripts/factory.mjs`; the plugin root is two folders above this skill's base directory. Read `<plugin-root>/references/pipeline.md` first, including **Context discipline**, and `<plugin-root>/HARNESS.md` once per session: it says what this session does as the harness and what the factory does.
 
-1. Run `node <plugin-root>/scripts/factory.mjs doctor`. If any required dependency has issues, show the output and stop. If optional dependencies have issues, note them and continue.
+1. Run `sh <plugin-root>/scripts/factory-wrapper.sh doctor`. If it exits non-zero (Node 20+ missing or too old), show the output and stop. If it exits 0 but reports missing dependencies (gitleaks, semgrep, git), show the output, note that verification will be INCOMPLETE for missing scanners, and continue in reduced mode.
 2. If `.factory/config.yaml` is missing, run `/factory-initialize` first.
 3. Work out the source from the argument: a ticket id or URL (see `<plugin-root>/references/intake-sources.md`), an Obsidian board item, an audit group (`audits/<name>/…#FS-2`), or text (chat).
 4. If a work item for it already exists, behave as `/factory-resume <id>`.

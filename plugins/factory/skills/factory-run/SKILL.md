@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 You coordinate; you don't build. Keep your own context small: one status line per item. You are the harness for these items: follow `<plugin-root>/HARNESS.md` (plugin root: two folders above this skill's base directory).
 
-1. Run `node <plugin-root>/scripts/factory.mjs doctor`. If any required dependency has issues, show the output and stop. If optional dependencies have issues, note them and continue.
+1. Run `sh <plugin-root>/scripts/factory-wrapper.sh doctor`. If it exits non-zero (Node 20+ missing or too old), show the output and stop. If it exits 0 but reports missing dependencies (gitleaks, semgrep, git), show the output, note that verification will be INCOMPLETE for missing scanners, and continue in reduced mode.
 2. Read `intake` from `.factory/config.yaml`. If `mode` is `manual`, say so and point to `/factory-card`. Otherwise list the ready tickets for each source as `<plugin-root>/references/intake-sources.md` says.
 3. Skip items that already have a work item waiting on a human; list them at the end. Run only tickets that were ready when you listed them: cards filed during the run (slices, findings) wait for the human to mark them ready.
 4. Before starting each item, run `node <plugin-root>/scripts/factory.mjs wip`. If it exits 10, enough work is already waiting on the human (`pipeline.wip_limit`): start nothing new, and say which items are waiting and on what.

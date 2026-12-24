@@ -9,18 +9,15 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Source the Node check utilities
 . "$PLUGIN_ROOT/scripts/node-check.sh"
 
-if check_node; then
+if check_node_quiet; then
   # Node is available: run the actual guard
   exec "$NODE_CMD" "$SCRIPT_DIR/guard.mjs" "$@"
 else
-  # Reduced mode: guard cannot protect this session
+  # Reduced mode: guard cannot protect this session (one message only)
   cat >&2 <<'EOF'
-Warning: gvs-factory guard is not protecting this session.
-
-Node.js 20 or later is required for the guard hook but is not available.
+Warning: gvs-factory guard is not protecting this session (Node.js 20+ required).
 Destructive git commands (force push, reset --hard, etc.) are NOT blocked.
-
-Run 'factory doctor' (once Node is available) to check all dependencies.
+Run 'sh <plugin-root>/scripts/factory-wrapper.sh doctor' for dependency status.
 EOF
   # Let the command through (exit 0)
   exit 0

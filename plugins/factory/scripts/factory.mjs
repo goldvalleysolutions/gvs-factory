@@ -1466,8 +1466,8 @@ export function doctor(cwd = process.cwd()) {
   const checks = [
     { name: "node", ...checkNode(), required: true, install: "https://nodejs.org/ or nvm (https://github.com/nvm-sh/nvm)" },
     { name: "git", ...checkGit(), required: false, install: "https://git-scm.com/downloads (or use FACTORY_REVISION_CMD)" },
-    { name: "gitleaks", ...checkGitleaks(), required: true, install: "https://github.com/gitleaks/gitleaks/releases (download binary to ~/.local/bin)" },
-    { name: "semgrep", ...checkSemgrep(), required: true, install: "pip install semgrep (into ~/.local/bin or a venv)" },
+    { name: "gitleaks", ...checkGitleaks(), required: false, install: "https://github.com/gitleaks/gitleaks/releases (download binary to ~/.local/bin)" },
+    { name: "semgrep", ...checkSemgrep(), required: false, install: "pip install semgrep (into ~/.local/bin or a venv)" },
     { name: "python", ...checkPython(), required: false, install: "https://www.python.org/downloads/ (needed only for semgrep)" },
     { name: "gh", ...checkGh(), required: false, install: "https://cli.github.com/ (then 'gh auth login')" },
     { name: "docker", ...checkDocker(cwd), required: false, install: "https://docs.docker.com/get-docker/" },
@@ -1511,12 +1511,22 @@ export function formatDoctor(result) {
   lines.push("");
   lines.push(result.summary);
   
-  if (result.hasRequiredIssues) {
+  if (result.hasRequiredIssues || result.issues.length > 0) {
     lines.push("");
-    lines.push("Reduced mode: the factory runs with missing optional dependencies.");
-    lines.push("  - Missing scanners (gitleaks, semgrep): verification is INCOMPLETE, not PASS.");
-    lines.push("  - Missing git: version-control checks are skipped; use FACTORY_REVISION_CMD.");
-    lines.push("  - Missing Node 20+: the engine cannot run; this is the only hard stop.");
+    if (result.hasRequiredIssues) {
+      lines.push("Node 20+ is required. The factory cannot run without it.");
+    } else {
+      lines.push("Reduced mode: continuing with missing optional dependencies.");
+      const scannerIssues = result.issues.filter(c => c.name === "gitleaks" || c.name === "semgrep");
+      const gitIssue = result.issues.find(c => c.name === "git");
+      if (scannerIssues.length > 0) {
+        const names = scannerIssues.map(c => c.name).join(", ");
+        lines.push(`  - Missing ${names}: verification will be INCOMPLETE (not PASS). Install to complete verification.`);
+      }
+      if (gitIssue) {
+        lines.push("  - Missing git: version-control checks will be skipped; use FACTORY_REVISION_CMD for non-git repos.");
+      }
+    }
     lines.push("");
     lines.push("Do not use Homebrew on multi-account Macs (permission issues).");
     lines.push("Install binaries to ~/.local/bin or use official standalone downloads.");

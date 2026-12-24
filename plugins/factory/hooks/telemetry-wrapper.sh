@@ -1,26 +1,20 @@
 #!/bin/sh
 # telemetry-wrapper.sh: POSIX shell wrapper for telemetry.mjs
 # Checks Node 20+ is available before running the telemetry hook.
-# In reduced mode (no Node), skips telemetry with a one-time notice.
+# In reduced mode (no Node), skips telemetry silently.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Source the Node check utilities
+# Source the Node check utilities (quiet mode)
 . "$PLUGIN_ROOT/scripts/node-check.sh"
 
-if check_node; then
+if check_node_quiet; then
   # Node is available: run the actual telemetry hook
   exec "$NODE_CMD" "$SCRIPT_DIR/telemetry.mjs" "$@"
 else
-  # Reduced mode: skip telemetry. Print notice once per session.
-  # Use a marker file in the temp directory to avoid repeating the message.
-  MARKER_FILE="${TMPDIR:-/tmp}/gvs-factory-telemetry-notice.$$"
-  if [ ! -f "$MARKER_FILE" ]; then
-    echo "Notice: gvs-factory telemetry hook skipped (Node.js 20+ required)." >&2
-    echo "  Telemetry records which skills and agents ran; skipping is harmless." >&2
-    echo "  Install Node 20+ from https://nodejs.org/ to enable telemetry." >&2
-    touch "$MARKER_FILE" 2>/dev/null || true
-  fi
+  # Reduced mode: skip telemetry silently (harmless).
+  # Telemetry is non-essential; no message needed here.
+  # Run 'factory doctor' for dependency status.
   exit 0
 fi
