@@ -76,13 +76,50 @@ export function normalizeBranchName(branch) {
   return s.replace(/\/+$/, "").toLowerCase();
 }
 
+function originRemoteExists(cwd) {
+  return git(cwd, "remote").out.split(/\s+/).includes("origin");
+}
+
+function defaultFromRemoteShow(text) {
+  const m = String(text ?? "").match(/HEAD branch:\s+(\S+)/i);
+  if (!m || m[1] === "(unknown)") return null;
+  return normalizeBranchName(m[1]);
+}
+
+function defaultFromLsRemote(text) {
+  const m = String(text ?? "").match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m);
+  return m ? normalizeBranchName(m[1]) : null;
+}
+
+// The repository default branch. Prefer the local origin/HEAD ref; if that is
+// missing (single-branch clones, no fetch of HEAD), ask origin. Null means unknown.
 export function repoDefaultBranch(cwd) {
   if (!cwd || !vcs.hasGit(cwd)) return null;
   const r = git(cwd, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD");
   if (r.ok && r.out) return normalizeBranchName(r.out);
   const r2 = git(cwd, "rev-parse", "--abbrev-ref", "origin/HEAD");
   if (r2.ok && r2.out && r2.out !== "origin/HEAD") return normalizeBranchName(r2.out);
+  if (!originRemoteExists(cwd)) return null;
+  const ls = spawnSync("git", ["ls-remote", "--symref", "origin", "HEAD"], {
+    cwd: cwd ?? process.cwd(),
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  if (ls.status === 0) {
+    const name = defaultFromLsRemote(ls.stdout);
+    if (name) return name;
+  }
+  const show = spawnSync("git", ["remote", "show", "origin"], {
+    cwd: cwd ?? process.cwd(),
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  if (show.status === 0) return defaultFromRemoteShow(show.stdout);
   return null;
+}
+
+export function defaultBranchConfirmed(cwd) {
+  return !!repoDefaultBranch(cwd);
 }
 
 export function isProtectedBase(branch, cwd) {
@@ -91,6 +128,15 @@ export function isProtectedBase(branch, cwd) {
   if (PROTECTED_BASES.includes(name)) return true;
   const def = repoDefaultBranch(cwd);
   return !!(def && name === def);
+}
+
+// Unattended merge is allowed only when the default branch is known and the
+// target is neither a named protected branch nor that default.
+export function unattendedTargetUnsafe(branch, cwd) {
+  if (isProtectedBase(branch, cwd)) return `unattended mode never merges into ${normalizeBranchName(branch) || branch}`;
+  if (!cwd || !vcs.hasGit(cwd) || !defaultBranchConfirmed(cwd))
+    return "the repository default branch couldn't be confirmed; unattended mode will not merge until it is known";
+  return null;
 }
 
 export function unattendedEnabled(cwd) {
@@ -1212,9 +1258,9 @@ export function decide(id, cwd) {
   const prBaseOk =
     prBase &&
     normalizeBranchName(prBase) === normalizeBranchName(base) &&
-    !isProtectedBase(prBase, cwd);
+    !unattendedTargetUnsafe(prBase, cwd);
   const canAutoMerge =
-    unattended && verdict === "PASS" && !isProtectedBase(base, cwd) && prBaseOk && p.mode !== "off";
+    unattended && verdict === "PASS" && !unattendedTargetUnsafe(base, cwd) && prBaseOk && p.mode !== "off";
   if (canAutoMerge) {
     clearHumanMessage(s);
   } else if (p.mode !== "off") {
@@ -1231,7 +1277,7 @@ export function decide(id, cwd) {
         body: [
           `Work item \`${s.id}\` is at ship.`,
           s.pr ? `Delivery: ${s.pr}` : "Delivery is ready; reference will appear once opened.",
-          `Base branch: \`${base}\`${isProtectedBase(base, cwd) ? " (protected — unattended mode never merges here)" : ""}.`,
+          `Base branch: \`${base}\`${unattended && unattendedTargetUnsafe(base, cwd) ? " (protected or default unconfirmed — unattended mode never merges here)" : ""}.`,
           prBase ? `Pull request base: \`${prBase}\`.` : "Pull request base was not recorded; unattended mode cannot merge until it is.",
           "",
           "Policy check:",
@@ -1340,17 +1386,17 @@ export function merge(id, { human = false } = {}, cwd) {
     refuse(why);
   };
   if (p.mode === "off") refuse("merge-policy mode is off: the human merges, and the harness records it with `merged`");
-  if (!human && unattended && isProtectedBase(base, cwd))
-    askHuman(`unattended mode never merges into ${normalizeBranchName(base) || base}; ask the human, then \`merge ${id} --human\` on their yes`);
   if (!human && unattended) {
+    const unsafeBase = unattendedTargetUnsafe(base, cwd);
+    if (unsafeBase) askHuman(`${unsafeBase}; ask the human, then \`merge ${id} --human\` on their yes`);
     if (!prBase)
       askHuman(`unattended merge needs the pull request's base branch; record it with \`delivered ${id} <ref> --base <branch>\``);
-    if (isProtectedBase(prBase, cwd))
-      askHuman(`unattended mode never merges into ${normalizeBranchName(prBase) || prBase}; the pull request targets a protected or default branch`);
+    const unsafePr = unattendedTargetUnsafe(prBase, cwd);
+    if (unsafePr) askHuman(`${unsafePr}; the pull request targets a protected, default, or unconfirmed branch`);
     if (normalizeBranchName(prBase) !== normalizeBranchName(base))
       askHuman(`the pull request targets ${prBase}, which differs from the configured base ${base}`);
   }
-  const unattendedMayMerge = unattended && !isProtectedBase(base, cwd);
+  const unattendedMayMerge = unattended && !unattendedTargetUnsafe(base, cwd);
   if (!human && p.mode !== "auto" && !unattendedMayMerge)
     refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
@@ -1403,7 +1449,7 @@ export function approvedMerges(cwd) {
   try {
     return listItems(cwd)
       .filter((x) => x.status === "waiting-merge" && x.mergeApproved?.ref)
-      .filter((x) => !(x.mergeApproved.by === "unattended" && isProtectedBase(x.mergeApproved.base, cwd)))
+      .filter((x) => !(x.mergeApproved.by === "unattended" && unattendedTargetUnsafe(x.mergeApproved.base, cwd)))
       .flatMap((x) => [x.mergeApproved.ref, x.mergeApproved.ref.match(/\/pull\/(\d+)/)?.[1]].filter(Boolean));
   } catch {
     return [];
@@ -1475,9 +1521,9 @@ export function waitingOn(s, cwd) {
       s.decision.rules === "PASS" &&
       cwd &&
       unattendedEnabled(cwd) &&
-      !isProtectedBase(cfgBase, cwd) &&
+      !unattendedTargetUnsafe(cfgBase, cwd) &&
       prBase &&
-      !isProtectedBase(prBase, cwd) &&
+      !unattendedTargetUnsafe(prBase, cwd) &&
       normalizeBranchName(prBase) === normalizeBranchName(cfgBase)
     )
       return null;

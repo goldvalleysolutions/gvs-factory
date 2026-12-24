@@ -1008,6 +1008,10 @@ test("unattended mode auto-merges into test when rules PASS, never into main", (
   commitAll(cwd, "unattended test base");
   // Create test as the merge base the unattended run targets (at the committed tip).
   sh(cwd, "branch", "-qf", "test");
+  // Unattended merge requires a confirmed default branch. Point origin/HEAD at main
+  // so `test` is known not to be the default.
+  sh(cwd, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  sh(cwd, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   sh(cwd, "checkout", "-q", "factory/c1");
   sh(cwd, "merge", "-q", "main");
   shipped(cwd, "c1");
@@ -1112,6 +1116,91 @@ test("unattended merge refuses refs/heads/main, origin/main, and a default branc
   assert.ok(f.handoff("c1", cwd3).message);
 });
 
+test("unattended merge fails closed when origin/HEAD is missing and the default is not named main", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "trunk without origin/HEAD");
+  sh(cwd, "branch", "-qf", "trunk");
+  // No origin remote and no origin/HEAD: the default cannot be confirmed.
+  assert.equal(f.repoDefaultBranch(cwd), null);
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/80", cwd, { base: "trunk" });
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.ok(h.message, "unconfirmed default writes a human message");
+  assert.match(h.message.body, /default branch couldn't be confirmed|protected or default unconfirmed/);
+  assert.throws(() => f.merge("c1", {}, cwd), /couldn't be confirmed|never merges into trunk/);
+  assert.notEqual(f.readState("c1", cwd).status, "waiting-merge");
+  assert.equal(f.guard("gh pr merge 80 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
+});
+
+test("repoDefaultBranch reads origin HEAD via ls-remote when origin/HEAD is absent", () => {
+  const origin = tmp();
+  sh(origin, "init", "-q", "--bare", "-b", "trunk");
+  const seed = tmp();
+  sh(seed, "init", "-q", "-b", "trunk");
+  sh(seed, "config", "user.email", "t@example.com");
+  sh(seed, "config", "user.name", "t");
+  write(seed, "README.md", "seed\n");
+  sh(seed, "add", "-A");
+  sh(seed, "commit", "-qm", "seed");
+  sh(seed, "remote", "add", "origin", origin);
+  sh(seed, "push", "-q", "origin", "trunk");
+  const cwd = tmp();
+  sh(cwd, "clone", "-q", "--single-branch", "--branch", "trunk", origin, cwd);
+  // Local clones may still write origin/HEAD. Delete it so this matches a
+  // GitHub `clone --single-branch` checkout that has origin but no origin/HEAD.
+  spawnSync("git", ["remote", "set-head", "origin", "-d"], { cwd, encoding: "utf8" });
+  assert.equal(spawnSync("git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { cwd }).status !== 0, true);
+  assert.equal(f.repoDefaultBranch(cwd), "trunk");
+  assert.ok(f.isProtectedBase("trunk", cwd));
+});
+
+test("unattended merge refuses trunk when origin/HEAD is missing but origin reports trunk as default", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "trunk default via origin");
+  sh(cwd, "branch", "-qf", "trunk");
+  const origin = tmp();
+  sh(origin, "init", "-q", "--bare", "-b", "trunk");
+  sh(cwd, "remote", "add", "origin", origin);
+  sh(cwd, "push", "-q", "origin", "trunk");
+  spawnSync("git", ["remote", "set-head", "origin", "-d"], { cwd, encoding: "utf8" });
+  assert.equal(spawnSync("git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { cwd }).status !== 0, true);
+  assert.equal(f.repoDefaultBranch(cwd), "trunk");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/81", cwd, { base: "trunk" });
+  f.decide("c1", cwd);
+  assert.ok(f.handoff("c1", cwd).message, "default trunk without origin/HEAD writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into trunk/);
+  assert.notEqual(f.readState("c1", cwd).status, "waiting-merge");
+  assert.equal(f.guard("gh pr merge 81 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
+});
+
 test("unattended merge refuses a PR whose real base is protected or differs from config", () => {
   const cwd = repo();
   write(
@@ -1123,6 +1212,8 @@ test("unattended merge refuses a PR whose real base is protected or differs from
   sh(cwd, "checkout", "-q", "main");
   commitAll(cwd, "test base");
   sh(cwd, "branch", "-qf", "test");
+  sh(cwd, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  sh(cwd, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   sh(cwd, "checkout", "-q", "factory/c1");
   sh(cwd, "merge", "-q", "main");
   shipped(cwd, "c1");
