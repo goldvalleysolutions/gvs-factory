@@ -359,7 +359,9 @@ function blockingFindingIds(file) {
     .map((cells) => cells[0]);
 }
 
-// ---- Git -------------------------------------------------------------------------
+// ---- Version Control Adapter -----------------------------------------------------
+// Abstracts version control operations. Git is the default; a non-git fallback uses
+// FACTORY_REVISION_CMD or file state. The engine only reads version control, never writes.
 
 function git(cwd, ...args) {
   const r = spawnSync("git", args, { cwd: cwd ?? process.cwd(), encoding: "utf8" });
@@ -370,25 +372,91 @@ function isGitRepo(cwd) {
   return git(cwd, "rev-parse", "--is-inside-work-tree").out === "true";
 }
 
-// The id of the code as it is now. The harness can supply it with FACTORY_REVISION_CMD (a command that
-// prints one); otherwise it's the git commit. The engine only reads version control, never writes to it.
+// VCS adapter interface. Each method returns { ok, value, reason? } or the value directly.
+// The git implementation is the default; non-git falls back to env vars or marks "not checked".
+const vcs = {
+  // Check if version control is available
+  available(cwd) {
+    return isGitRepo(cwd) || !!process.env.FACTORY_REVISION_CMD;
+  },
+
+  // Check if git specifically is available
+  hasGit(cwd) {
+    return isGitRepo(cwd);
+  },
+
+  // The id of the code as it is now
+  revision(cwd) {
+    const cmd = process.env.FACTORY_REVISION_CMD;
+    if (cmd) {
+      const r = spawnSync(cmd, { cwd: cwd ?? process.cwd(), shell: true, encoding: "utf8" });
+      return r.status === 0 ? (r.stdout ?? "").trim() || null : null;
+    }
+    return isGitRepo(cwd) ? git(cwd, "rev-parse", "HEAD").out : null;
+  },
+
+  // The base branch reference
+  baseRef(cwd) {
+    if (!isGitRepo(cwd)) return null;
+    const base = readConfig(cwd)?.pipeline?.base_branch || "main";
+    return git(cwd, "rev-parse", "--verify", "--quiet", `origin/${base}`).ok ? `origin/${base}` : base;
+  },
+
+  // Files changed between two revisions
+  changedFiles(cwd, from, to = "HEAD") {
+    if (!isGitRepo(cwd)) return { ok: false, value: [], reason: "no git" };
+    const r = git(cwd, "diff", "--name-only", `${from}...${to}`);
+    return { ok: r.ok, value: r.ok ? r.out.split("\n").filter(Boolean) : [] };
+  },
+
+  // Uncommitted (dirty) files
+  dirtyFiles(cwd) {
+    if (!isGitRepo(cwd)) return { ok: false, value: [], reason: "no git" };
+    const r = git(cwd, "status", "--porcelain");
+    return {
+      ok: r.ok,
+      value: r.ok ? r.out.split("\n").filter(Boolean).map((l) => l.slice(3)) : [],
+    };
+  },
+
+  // Raw diff output
+  diff(cwd, ...args) {
+    if (!isGitRepo(cwd)) return { ok: false, out: "", reason: "no git" };
+    return git(cwd, "diff", ...args);
+  },
+
+  // Show a file from a ref
+  showFile(cwd, ref, filePath) {
+    if (!isGitRepo(cwd)) return { ok: false, out: "", reason: "no git" };
+    return git(cwd, "show", `${ref}:${filePath}`);
+  },
+
+  // Check if work contains the base (is ancestor)
+  containsBase(cwd, ref) {
+    if (!isGitRepo(cwd)) return { ok: false, value: false, reason: "no git" };
+    const ok = spawnSync("git", ["merge-base", "--is-ancestor", ref, "HEAD"], { cwd: cwd ?? process.cwd() }).status === 0;
+    return { ok: true, value: ok };
+  },
+
+  // Current branch name
+  branch(cwd) {
+    if (!isGitRepo(cwd)) return null;
+    return git(cwd, "rev-parse", "--abbrev-ref", "HEAD").out;
+  },
+};
+
+// Legacy exports for backward compatibility
 export function revision(cwd) {
-  const cmd = process.env.FACTORY_REVISION_CMD;
-  if (cmd) {
-    const r = spawnSync(cmd, { cwd: cwd ?? process.cwd(), shell: true, encoding: "utf8" });
-    return r.status === 0 ? (r.stdout ?? "").trim() || null : null;
-  }
-  return isGitRepo(cwd) ? git(cwd, "rev-parse", "HEAD").out : null;
+  return vcs.revision(cwd);
 }
 
 function baseRef(cwd) {
-  const base = readConfig(cwd)?.pipeline?.base_branch || "main";
-  return git(cwd, "rev-parse", "--verify", "--quiet", `origin/${base}`).ok ? `origin/${base}` : base;
+  return vcs.baseRef(cwd);
 }
 
 function changedFiles(cwd, from, to = "HEAD") {
-  const r = git(cwd, "diff", "--name-only", `${from}...${to}`);
-  return r.ok ? r.out.split("\n").filter(Boolean) : [];
+  const r = vcs.changedFiles(cwd, from, to);
+  return r.value || [];
 }
 
 function globToRegex(glob) {
@@ -493,7 +561,7 @@ function gateHolds(state, cwd) {
   const head = revision(cwd);
   if (!head) return false;
   if (head === g.commit) return true;
-  if (process.env.FACTORY_REVISION_CMD || !isGitRepo(cwd)) return false;
+  if (process.env.FACTORY_REVISION_CMD || !vcs.hasGit(cwd)) return false;
   const r = git(cwd, "diff", "--name-only", g.commit, head);
   return r.ok && r.out.split("\n").filter(Boolean).every((f) => isFactoryRecord(f, cwd));
 }
@@ -579,7 +647,7 @@ export function scope(id, cwd) {
   if (!s.rework || s.rework.round !== s.round) return { id, round: s.round ?? 0, full: true, items: [], findings: [], gate: null, changed: [] };
   const r = s.rework;
   let changed = [];
-  if (r.from && isGitRepo(cwd)) {
+  if (r.from && vcs.hasGit(cwd)) {
     const d = git(cwd, "diff", "--name-only", r.from, "HEAD");
     const u = git(cwd, "ls-files", "--others", "--exclude-standard");
     changed = [...new Set([...d.out.split("\n"), ...u.out.split("\n")])].filter((f) => f && !isFactoryRecord(f, cwd));
@@ -721,7 +789,7 @@ export function raise(id, usd, reason, cwd) {
 // checks that judge it. Agents read the short gate-*.md, not the full log.
 
 function commandsFromBase(cwd) {
-  if (!isGitRepo(cwd)) {
+  if (!vcs.hasGit(cwd)) {
     const cfg = readConfig(cwd);
     return { commands: cfg.commands ?? {}, protectedPaths: cfg.pipeline?.protected_paths, from: "the working tree (no git)" };
   }
@@ -743,7 +811,7 @@ export function gate(id, { sync = false } = {}, cwd) {
   const s = readState(id, cwd);
   const head = revision(cwd);
   if (!head) refuse("the gate needs a revision id for the code: use git, or have the harness set FACTORY_REVISION_CMD to a command that prints one");
-  const hasGit = isGitRepo(cwd);
+  const hasGit = vcs.hasGit(cwd);
   const dir = workDir(id, cwd);
   const round = s.round || 1;
   const rows = [];
@@ -886,7 +954,7 @@ export function decide(id, cwd) {
   if (s.tier > Number(p.auto_merge_max_tier)) reasons.push(`tier ${s.tier} is above the auto-merge limit (${p.auto_merge_max_tier})`);
   const surf = (s.surfaces ?? []).filter((x) => (p.escalate_surfaces ?? []).includes(x));
   if (surf.length) reasons.push(`touches ${surf.join(", ")}`);
-  if (isGitRepo(cwd)) {
+  if (vcs.hasGit(cwd)) {
     const files = changedFiles(cwd, baseRef(cwd)).filter((f) => !isFactoryRecord(f, cwd));
     const hit = files.filter((f) => matches(f, p.escalate_paths));
     if (hit.length) reasons.push(`changes escalated paths: ${hit.slice(0, 8).join(", ")}${hit.length > 8 ? ` and ${hit.length - 8} more` : ""}`);
@@ -942,7 +1010,7 @@ export function deliver(id, cwd) {
     title: s.title,
     revision: s.gate.commit,
     base: cfg?.pipeline?.base_branch || "main",
-    branch: isGitRepo(cwd) ? git(cwd, "rev-parse", "--abbrev-ref", "HEAD").out : null,
+    branch: vcs.branch(cwd),
     description: path.join(dir, "explainer.md"),
     evidence: fs.existsSync(evidenceDir) ? fs.readdirSync(evidenceDir).sort().map((f) => path.join(evidenceDir, f)) : [],
     source: s.source,
@@ -1294,6 +1362,179 @@ export function refreshFactory(factoryDir = DEFAULT_FACTORY_DIR) {
   return { refreshed: true, skipped: false, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
 }
 
+// ---- Doctor: dependency checks ---------------------------------------------------
+// Reports which dependencies are present, missing, or too old, with guidance on each.
+// Never installs anything. Suggests user-local installs, never Homebrew.
+
+function getVersion(cmd, args, extract) {
+  try {
+    const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 10000 });
+    if (r.status !== 0) return null;
+    return extract ? extract(r.stdout ?? "") : (r.stdout ?? "").trim();
+  } catch {
+    return null;
+  }
+}
+
+function checkNode() {
+  const version = getVersion("node", ["--version"], (s) => s.trim().replace(/^v/, ""));
+  if (!version) return { status: "missing", message: "Node.js is not installed" };
+  const major = parseInt(version.split(".")[0], 10);
+  if (major < 20) return { status: "too-old", version, message: `Node.js ${version} is too old (requires 20+)` };
+  return { status: "ok", version, message: `Node.js ${version}` };
+}
+
+function checkGit() {
+  const version = getVersion("git", ["--version"], (s) => s.match(/git version ([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "git is not installed (optional: use FACTORY_REVISION_CMD for non-git)" };
+  return { status: "ok", version, message: `git ${version}` };
+}
+
+function checkGh() {
+  const version = getVersion("gh", ["--version"], (s) => s.match(/gh version ([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "gh CLI is not installed (optional: needed for GitHub PRs and Issues)" };
+  const auth = spawnSync("gh", ["auth", "status"], { encoding: "utf8", timeout: 10000 });
+  if (auth.status !== 0) return { status: "not-configured", version, message: `gh ${version} is installed but not authenticated` };
+  return { status: "ok", version, message: `gh ${version} (authenticated)` };
+}
+
+function checkGitleaks() {
+  const version = getVersion("gitleaks", ["version"], (s) => s.match(/v?([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "gitleaks is not installed (required for secret scanning)" };
+  return { status: "ok", version, message: `gitleaks ${version}` };
+}
+
+function checkSemgrep() {
+  const version = getVersion("semgrep", ["--version"], (s) => s.trim());
+  if (!version) return { status: "missing", message: "semgrep is not installed (required for code scanning)" };
+  return { status: "ok", version, message: `semgrep ${version}` };
+}
+
+function checkPython() {
+  for (const cmd of ["python3", "python"]) {
+    const version = getVersion(cmd, ["--version"], (s) => s.match(/Python ([\d.]+)/)?.[1]);
+    if (version) {
+      const parts = version.split(".").map((x) => parseInt(x, 10));
+      if (parts[0] >= 3 && parts[1] >= 10) return { status: "ok", version, message: `Python ${version} (for semgrep)` };
+      return { status: "too-old", version, message: `Python ${version} is too old (semgrep needs 3.10+)` };
+    }
+  }
+  return { status: "missing", message: "Python 3.10+ not installed (needed for semgrep)" };
+}
+
+function checkDocker(cwd) {
+  const hasDockerfile = fs.existsSync(path.join(cwd, "Dockerfile"));
+  const hasCompose = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].some((f) => fs.existsSync(path.join(cwd, f)));
+  const needed = hasDockerfile || hasCompose;
+  
+  const version = getVersion("docker", ["--version"], (s) => s.match(/Docker version ([\d.]+)/)?.[1]);
+  if (!version) {
+    if (needed) return { status: "missing", message: "Docker is not installed (required: this repo has Dockerfile or compose)" };
+    return { status: "not-needed", message: "Docker is not installed (not needed: no Dockerfile or compose)" };
+  }
+  const info = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10000 });
+  if (info.status !== 0) {
+    if (needed) return { status: "not-running", version, message: `Docker ${version} is installed but not running (required for this repo)` };
+    return { status: "not-running", version, message: `Docker ${version} is installed but not running` };
+  }
+  return { status: "ok", version, message: `Docker ${version} (running)` };
+}
+
+function checkTrivy(cwd) {
+  const hasDockerfile = fs.existsSync(path.join(cwd, "Dockerfile"));
+  const hasCompose = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].some((f) => fs.existsSync(path.join(cwd, f)));
+  const needed = hasDockerfile || hasCompose;
+  
+  const version = getVersion("trivy", ["--version"], (s) => s.match(/Version: ([\d.]+)/)?.[1]);
+  if (!version) {
+    if (needed) return { status: "missing", message: "trivy is not installed (required for container scanning when Docker is used)" };
+    return { status: "not-needed", message: "trivy is not installed (not needed: no Dockerfile or compose)" };
+  }
+  return { status: "ok", version, message: `trivy ${version}` };
+}
+
+function checkIntake(cwd) {
+  const configFile = path.join(factoryDir(cwd), "config.yaml");
+  if (!fs.existsSync(configFile)) return { status: "not-configured", message: "No .factory/config.yaml (run /factory-initialize)" };
+  const cfg = readConfig(cwd);
+  const mode = cfg?.intake?.mode || "manual";
+  const sources = cfg?.intake?.sources || [];
+  return { status: "ok", message: `Intake: ${mode} mode, sources: ${sources.join(", ") || "none"}` };
+}
+
+export function doctor(cwd = process.cwd()) {
+  const checks = [
+    { name: "node", ...checkNode(), required: true, install: "https://nodejs.org/ or nvm (https://github.com/nvm-sh/nvm)" },
+    { name: "git", ...checkGit(), required: false, install: "https://git-scm.com/downloads (or use FACTORY_REVISION_CMD)" },
+    { name: "gitleaks", ...checkGitleaks(), required: false, install: "https://github.com/gitleaks/gitleaks/releases (download binary to ~/.local/bin)" },
+    { name: "semgrep", ...checkSemgrep(), required: false, install: "pip install semgrep (into ~/.local/bin or a venv)" },
+    { name: "python", ...checkPython(), required: false, install: "https://www.python.org/downloads/ (needed only for semgrep)" },
+    { name: "gh", ...checkGh(), required: false, install: "https://cli.github.com/ (then 'gh auth login')" },
+    { name: "docker", ...checkDocker(cwd), required: false, install: "https://docs.docker.com/get-docker/" },
+    { name: "trivy", ...checkTrivy(cwd), required: false, install: "https://aquasecurity.github.io/trivy/latest/getting-started/installation/" },
+    { name: "intake", ...checkIntake(cwd), required: false, install: "Run /factory-initialize to set up the project" },
+  ];
+  
+  const issues = checks.filter((c) => c.status !== "ok" && c.status !== "not-needed");
+  const requiredIssues = issues.filter((c) => c.required);
+  
+  return {
+    checks,
+    issues,
+    hasRequiredIssues: requiredIssues.length > 0,
+    summary: requiredIssues.length > 0
+      ? `${requiredIssues.length} required dependency issue(s) found`
+      : issues.length > 0
+        ? `All required dependencies OK; ${issues.length} optional issue(s)`
+        : "All dependencies OK",
+  };
+}
+
+export function formatDoctor(result) {
+  const lines = ["## Factory Doctor", ""];
+  const statusIcon = (s) => {
+    if (s === "ok") return "✓";
+    if (s === "not-needed") return "○";
+    if (s === "missing" || s === "too-old") return "✗";
+    return "!";
+  };
+  
+  for (const c of result.checks) {
+    const icon = statusIcon(c.status);
+    const req = c.required ? " (required)" : "";
+    lines.push(`${icon} ${c.name}: ${c.message}${req}`);
+    if (c.status !== "ok" && c.status !== "not-needed" && c.install) {
+      lines.push(`    Install: ${c.install}`);
+    }
+  }
+  
+  lines.push("");
+  lines.push(result.summary);
+  
+  if (result.hasRequiredIssues || result.issues.length > 0) {
+    lines.push("");
+    if (result.hasRequiredIssues) {
+      lines.push("Node 20+ is required. The factory cannot run without it.");
+    } else {
+      lines.push("Reduced mode: continuing with missing optional dependencies.");
+      const scannerIssues = result.issues.filter(c => c.name === "gitleaks" || c.name === "semgrep");
+      const gitIssue = result.issues.find(c => c.name === "git");
+      if (scannerIssues.length > 0) {
+        const names = scannerIssues.map(c => c.name).join(", ");
+        lines.push(`  - Missing ${names}: verification will be INCOMPLETE (not PASS). Install to complete verification.`);
+      }
+      if (gitIssue) {
+        lines.push("  - Missing git: version-control checks will be skipped; use FACTORY_REVISION_CMD for non-git repos.");
+      }
+    }
+    lines.push("");
+    lines.push("Do not use Homebrew on multi-account Macs (permission issues).");
+    lines.push("Install binaries to ~/.local/bin or use official standalone downloads.");
+  }
+  
+  return lines.join("\n");
+}
+
 // ---- CLI -------------------------------------------------------------------------
 
 function parseFlags(args) {
@@ -1421,9 +1662,15 @@ async function main(argv) {
       // Exit 1 for failure (not found, not a repo, fetch/merge failed)
       return r.refreshed || r.skipped ? 0 : 1;
     }
+    case "doctor": {
+      const r = doctor();
+      if (flags.json) console.log(JSON.stringify(r, null, 2));
+      else console.log(formatDoctor(r));
+      return r.hasRequiredIssues ? 1 : 0;
+    }
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory|doctor> ...",
       );
       return 1;
   }

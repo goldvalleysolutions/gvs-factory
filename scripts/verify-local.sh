@@ -16,20 +16,57 @@
 #        VERIFY_SKIP="mypy"  checks to skip (first word or full label); reason: VERIFY_SKIP_REASON
 #          (gitleaks and semgrep are never skipped)
 #        A repo may set any VERIFY_* / SEMGREP_CONFIG in .verify-local.env (KEY=VALUE lines; the environment wins)
-# Exit:  non-zero if any check FAILs, a required tool is MISSING, or the tree is dirty.
+# Exit:  0 = PASS, 1 = FAIL, 3 = INCOMPLETE (missing scanner or Node; not acceptable for merge)
 set -u
 
 ALLOW_MISSING=0
 for arg in "$@"; do
   case "$arg" in
     --allow-missing) ALLOW_MISSING=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $arg" >&2; exit 1 ;;
   esac
 done
 
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
-cd "$ROOT" || exit 2
+# Check if we're in a git repo. If not, we can still run but version-control checks are "not checked".
+HAS_GIT=0
+ROOT=""
+if git rev-parse --show-toplevel >/dev/null 2>&1; then
+  HAS_GIT=1
+  ROOT=$(git rev-parse --show-toplevel)
+  cd "$ROOT" || exit 1
+else
+  ROOT=$(pwd)
+fi
+
+# Check Node 20+ availability. If missing, we continue but mark it as INCOMPLETE.
+NODE_OK=0
+NODE_MSG=""
+check_node() {
+  local node_cmd=""
+  for cmd in node nodejs; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      node_cmd="$cmd"
+      break
+    fi
+  done
+  if [ -z "$node_cmd" ]; then
+    NODE_MSG="Node.js not installed"
+    return 1
+  fi
+  local version major
+  version=$("$node_cmd" --version 2>/dev/null | sed 's/^v//')
+  major=$(echo "$version" | cut -d. -f1)
+  case "$major" in ''|*[!0-9]*) NODE_MSG="Could not parse Node.js version"; return 1 ;; esac
+  if [ "$major" -lt 20 ]; then
+    NODE_MSG="Node.js $version too old (requires 20+)"
+    return 1
+  fi
+  NODE_OK=1
+  return 0
+}
+check_node
+
 # Repo-level settings: KEY=VALUE lines, only VERIFY_* and SEMGREP_CONFIG; never sourced.
 if [ -f .verify-local.env ]; then
   while IFS= read -r line || [ -n "$line" ]; do
@@ -46,6 +83,7 @@ read -r -a BUILD_ARGS <<<"${VERIFY_DOCKER_BUILD_ARGS:-}"
 LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/verify-local.XXXXXX")
 ROWS=()
 FAILED=0
+INCOMPLETE=0
 
 have() { command -v "$1" >/dev/null 2>&1; }
 add_row() { ROWS+=("| \`$1\` | $2 | $3 |"); }
@@ -85,6 +123,7 @@ run() {
   fi
 }
 skip() { local shown=$2; [ "$1" != "." ] && shown="$1: $2"; add_row "$shown" "SKIP ($3)" "0s"; }
+not_checked() { local shown=$2; [ "$1" != "." ] && shown="$1: $2"; add_row "$shown" "not checked ($3)" "0s"; }
 # missing <tool> [reason]
 missing() {
   local why=${2:-not installed}
@@ -107,7 +146,11 @@ docker_missing() {
   if [ "$DOCKER_OK" = none ]; then missing docker; else missing docker "daemon not reachable"; fi
 }
 
-has_npm_script() { (cd "$1" && node -e "const s=require(process.cwd()+'/package.json').scripts||{};process.exit(s[process.argv[1]]?0:1)" "$2") 2>/dev/null; }
+# has_npm_script requires Node; returns false if Node unavailable
+has_npm_script() {
+  [ $NODE_OK -eq 0 ] && return 1
+  (cd "$1" && node -e "const s=require(process.cwd()+'/package.json').scripts||{};process.exit(s[process.argv[1]]?0:1)" "$2") 2>/dev/null
+}
 pyproj_has() { grep -Eq "$2" "$1/pyproject.toml" 2>/dev/null; }
 
 # build_scan <dir> <dockerfile relative to dir>
@@ -149,13 +192,25 @@ else
   done
 fi
 
-# Tree state (checked before running, since installs may write lockfiles or caches)
-if [ -n "$(git status --porcelain)" ]; then TREE="DIRTY (uncommitted changes; results do not match the head SHA)"; DIRTY=1; else TREE="clean"; DIRTY=0; fi
+# Tree state (version-control check)
+DIRTY=0
+if [ $HAS_GIT -eq 1 ]; then
+  if [ -n "$(git status --porcelain)" ]; then TREE="DIRTY (uncommitted changes; results do not match the head SHA)"; DIRTY=1; else TREE="clean"; fi
+else
+  TREE="not checked (no git)"
+fi
 
 for d in "${DIRS[@]}"; do
   [ -d "$d" ] || { add_row "$d" "FAIL (directory not found)" "0s"; FAILED=1; continue; }
   if [ -f "$d/package.json" ]; then
-    if have npm; then
+    if [ $NODE_OK -eq 0 ]; then
+      not_checked "$d" "npm ci" "$NODE_MSG"
+      for s in lint typecheck test test:e2e; do
+        not_checked "$d" "npm run $s" "$NODE_MSG"
+      done
+      not_checked "$d" "npm audit" "$NODE_MSG"
+      INCOMPLETE=1
+    elif have npm; then
       run "$d" "npm ci" npm ci --no-audit --no-fund
       for s in lint typecheck test test:e2e; do
         if has_npm_script "$d" "$s"; then run "$d" "npm run $s" npm run "$s"; else skip "$d" "npm run $s" "no script"; fi
@@ -231,22 +286,47 @@ if [ -n "${COMPOSE+x}" ]; then
   run . "docker compose down -v" "${COMPOSE[@]}" down -v --remove-orphans
 fi
 
-# Repo-wide security scans (never skipped; missing or failing scanners are FAIL)
-if have gitleaks; then run . "gitleaks detect --no-git ." --required gitleaks detect --no-git --source . --redact --no-banner
-else add_row "gitleaks" "FAIL (MISSING: gitleaks not installed)" "0s"; FAILED=1; fi
+# Repo-wide security scans (never skipped; missing scanners mark INCOMPLETE by default)
+# INCOMPLETE is distinct from PASS: a merge decision must not treat INCOMPLETE as passing.
+if have gitleaks; then
+  run . "gitleaks detect --no-git ." --required gitleaks detect --no-git --source . --redact --no-banner
+else
+  add_row "gitleaks" "INCOMPLETE (MISSING: gitleaks not installed; install to complete verification)" "0s"
+  INCOMPLETE=1
+  echo "Warning: gitleaks not installed. Verification is INCOMPLETE." >&2
+  echo "  Install from: https://github.com/gitleaks/gitleaks/releases" >&2
+  echo "  Download the binary to ~/.local/bin and add it to PATH." >&2
+fi
 # Semgrep free registry rules. p/ci works with metrics off (--config auto requires metrics on).
 SEMGREP_CONFIG=${SEMGREP_CONFIG:-p/ci}
-if have semgrep; then run . "semgrep scan --config $SEMGREP_CONFIG --error" --required semgrep scan --config "$SEMGREP_CONFIG" --error --quiet --metrics=off --disable-version-check
-else add_row "semgrep" "FAIL (MISSING: semgrep not installed)" "0s"; FAILED=1; fi
+if have semgrep; then
+  run . "semgrep scan --config $SEMGREP_CONFIG --error" --required semgrep scan --config "$SEMGREP_CONFIG" --error --quiet --metrics=off --disable-version-check
+else
+  add_row "semgrep" "INCOMPLETE (MISSING: semgrep not installed; install to complete verification)" "0s"
+  INCOMPLETE=1
+  echo "Warning: semgrep not installed. Verification is INCOMPLETE." >&2
+  echo "  Install with: pip install semgrep (into ~/.local/bin or a venv)" >&2
+  echo "  Requires Python 3.10+." >&2
+fi
 
 [ $DIRTY -eq 1 ] && FAILED=1
+
+# Output block
+REPO_NAME=$(basename "$(git config --get remote.origin.url 2>/dev/null || echo "$ROOT")" .git)
+if [ $HAS_GIT -eq 1 ]; then
+  BRANCH=$(git rev-parse --abbrev-ref HEAD)
+  HEAD_SHA=$(git rev-parse HEAD)
+else
+  BRANCH="(no git)"
+  HEAD_SHA="(no git)"
+fi
 
 cat <<OUT
 ## Local verification
 
-- Repo: $(basename "$(git config --get remote.origin.url 2>/dev/null || echo "$ROOT")" .git)
-- Branch: $(git rev-parse --abbrev-ref HEAD)
-- Head SHA: $(git rev-parse HEAD)
+- Repo: $REPO_NAME
+- Branch: $BRANCH
+- Head SHA: $HEAD_SHA
 - Tree: $TREE
 - Time: $(TZ=America/New_York date '+%Y-%m-%d %H:%M') America/New_York
 - Directories: ${DIRS[*]:-(none detected)}
@@ -256,5 +336,13 @@ cat <<OUT
 OUT
 printf '%s\n' "${ROWS[@]}"
 echo
-if [ $FAILED -eq 0 ]; then echo "Overall: PASS"; else echo "Overall: FAIL"; fi
-exit $FAILED
+if [ $FAILED -eq 1 ]; then
+  echo "Overall: FAIL"
+  exit 1
+elif [ $INCOMPLETE -eq 1 ]; then
+  echo "Overall: INCOMPLETE (missing dependency; not acceptable for merge)"
+  exit 3
+else
+  echo "Overall: PASS"
+  exit 0
+fi

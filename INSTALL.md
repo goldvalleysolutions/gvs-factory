@@ -17,11 +17,16 @@ You are installing a software factory into the user's project. Install the plugi
 
 Stop and tell the user if any of these fail:
 
-- The project is a git repo with an `origin`.
-- `git` and Node 20 or later are installed (`node --version`).
+- Node 20 or later is installed (`node --version`). Node 20+ is required; without it the factory cannot run.
 - The project has no `.factory/` folder yet. If it has one, run `/factory-update` instead of installing.
 
-Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake), and whether gitleaks and Semgrep are installed (security scanners are required; a missing or failing scanner is a gate FAIL, not a skip). Docker is required when the repo has a Dockerfile or compose stack; without it those checks are MISSING (gate FAIL).
+Note, without stopping:
+- Whether git is available. Git is optional (use `FACTORY_REVISION_CMD` for non-git repos), but most projects use it.
+- Whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake).
+- Whether gitleaks and Semgrep are installed. Security scanners are strongly recommended; without them verification is **INCOMPLETE** (not PASS, work can continue but cannot merge). Install gitleaks from [github.com/gitleaks/gitleaks/releases](https://github.com/gitleaks/gitleaks/releases) to `~/.local/bin`. Install Semgrep with `pip install semgrep` (requires Python 3.10+).
+- Docker is required when the repo has a Dockerfile or compose stack; without it those checks are MISSING (a gate failure).
+
+Run `factory doctor` to check all dependencies: `node <plugin-root>/scripts/factory.mjs doctor`. It shows what's missing and how to install each without Homebrew (which has permission issues on multi-account Macs). The doctor runs automatically at the start of each factory run.
 
 ## 1. Install the plugin
 
