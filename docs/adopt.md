@@ -70,12 +70,14 @@ shared_standards:
 
 ### Gold Valley intake defaults (when an agent cannot ask)
 
-When initializing a Gold Valley repo and the agent cannot ask the user (unattended run, no form support), use these defaults:
+When initializing a Gold Valley repo and the agent cannot ask the user (no form support), use these defaults:
 
 - **Intake mode:** `manual` (requests come through chat or `/factory-card`)
 - **Merge mode:** `advise` (the factory checks everything, the human merges)
 - **Base branch:** `test`
 - **Tier 0 auto-approve:** `false` (the human approves every spec)
+- **Unattended:** `false` (turn on only when Mike has approved unattended runs for that project)
+- **Messaging owner:** `Mike`
 - **WIP limit:** `2`
 
 ### Bot repos: setup recipe for clean checkouts

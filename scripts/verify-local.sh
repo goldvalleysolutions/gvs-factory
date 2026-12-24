@@ -20,11 +20,19 @@
 set -u
 
 ALLOW_MISSING=0
+PRINT_COMPOSE_PORTS=""
 for arg in "$@"; do
   case "$arg" in
     --allow-missing) ALLOW_MISSING=1 ;;
+    --compose-ports)
+      PRINT_COMPOSE_PORTS=next
+      ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 1 ;;
+    *)
+      if [ "$PRINT_COMPOSE_PORTS" = next ]; then PRINT_COMPOSE_PORTS=$arg
+      else echo "unknown argument: $arg" >&2; exit 1
+      fi
+      ;;
   esac
 done
 
@@ -134,17 +142,103 @@ missing() {
   fi
 }
 DOCKER_OK=
+DOCKER_BIN=()
 docker_ok() {
   if [ -z "$DOCKER_OK" ]; then
-    if ! have docker; then DOCKER_OK=none
-    elif ! docker info >/dev/null 2>&1; then DOCKER_OK=down
-    else DOCKER_OK=yes; fi
+    if have docker && docker info >/dev/null 2>&1; then
+      DOCKER_OK=yes
+      DOCKER_BIN=(docker)
+    elif have sudo && sudo -n docker info >/dev/null 2>&1; then
+      # Shared Linux hosts often expose Docker only through passwordless sudo.
+      DOCKER_OK=yes
+      DOCKER_BIN=(sudo -n docker)
+    elif have docker; then DOCKER_OK=down
+    else DOCKER_OK=none; fi
   fi
   [ "$DOCKER_OK" = yes ]
 }
+docker_cmd() { "${DOCKER_BIN[@]}" "$@"; }
 docker_missing() {
   if [ "$DOCKER_OK" = none ]; then missing docker; else missing docker "daemon not reachable"; fi
 }
+
+# Host port from a compose ports list item. Handles:
+#   - "8092:80"   - '8092:80'   - 8092:80
+#   - "127.0.0.1:8092:80"   - 127.0.0.1:8092:80
+compose_host_port_from_line() {
+  local line=$1
+  line=${line%%#*}
+  line=$(printf '%s' "$line" | tr -d "\"'")
+  if [[ "$line" =~ (^|[[:space:]-])(([0-9]+\.){3}[0-9]+:)?([0-9]+):([0-9]+)(/[A-Za-z0-9]+)?([[:space:]]|$) ]]; then
+    printf '%s' "${BASH_REMATCH[4]}"
+    return 0
+  fi
+  return 1
+}
+
+compose_published_host_ports() {
+  local file=$1 line port
+  while IFS= read -r line || [ -n "$line" ]; do
+    port=$(compose_host_port_from_line "$line") || continue
+    [ -n "$port" ] && printf '%s\n' "$port"
+  done < "$file"
+}
+
+# Before bringing a verify stack up, detect conflicts with a running demo (fixed
+# container_name or published host ports). Prefer leaving the demo running: fail
+# with a clear message that names the conflict instead of forcing it down.
+compose_conflict_check() {
+  local file=$1 line name port conflict=""
+  local -a names=() ports=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *container_name:*)
+        name=${line#*container_name:}
+        name=${name%%#*}
+        name=$(printf '%s' "$name" | tr -d '[:space:]"'"'")
+        [ -n "$name" ] && names+=("$name")
+        ;;
+    esac
+    port=$(compose_host_port_from_line "$line") || true
+    [ -n "${port:-}" ] && ports+=("$port")
+    port=""
+  done < "$file"
+  for name in "${names[@]:-}"; do
+    [ -z "$name" ] && continue
+    if docker_cmd ps -a --format '{{.Names}}' 2>/dev/null | grep -Fxq "$name"; then
+      conflict="container_name '$name' is already in use"
+      break
+    fi
+  done
+  if [ -z "$conflict" ]; then
+    for port in "${ports[@]:-}"; do
+      [ -z "$port" ] && continue
+      if docker_cmd ps --format '{{.Ports}}' 2>/dev/null | grep -Eq "(^|[, ])0\.0\.0\.0:${port}->|:::${port}->|:${port}->"; then
+        conflict="host port $port is already published by another container"
+        break
+      fi
+      if have ss && ss -ltn 2>/dev/null | grep -Eq ":${port}[[:space:]]"; then
+        conflict="host port $port is already in use"
+        break
+      fi
+    done
+  fi
+  if [ -n "$conflict" ]; then
+    echo "verify-local: compose conflict — $conflict." >&2
+    echo "  A running demo or other stack is using that name or port." >&2
+    echo "  Leave it running; stop or free it yourself, then re-run verification." >&2
+    echo "  (This check does not stop or remove any container.)" >&2
+    add_row "docker compose up" "FAIL (conflict: $conflict)" "0s"
+    FAILED=1
+    return 1
+  fi
+  return 0
+}
+
+if [ -n "$PRINT_COMPOSE_PORTS" ] && [ "$PRINT_COMPOSE_PORTS" != next ]; then
+  compose_published_host_ports "$PRINT_COMPOSE_PORTS"
+  exit 0
+fi
 
 # has_npm_script requires Node; returns false if Node unavailable
 has_npm_script() {
@@ -162,7 +256,7 @@ build_scan() {
   if docker_ok; then
     img="verify-local-$(basename "$(cd "$d" && pwd)" | tr '[:upper:]' '[:lower:]')-$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.-' '-'):scan"
     label="docker build"; [ "$f" != Dockerfile ] && label="docker build -f $f"
-    run "$d" "$label" docker build -q "${args[@]}" -f "$f" -t "$img" .
+    run "$d" "$label" "${DOCKER_BIN[@]}" build -q "${args[@]}" -f "$f" -t "$img" .
     case "${ROWS[-1]}" in
       *"| PASS |"*)
         if have trivy; then
@@ -256,9 +350,11 @@ STACK_UP=0
 if [ -n "$COMPOSE_FILE_FOUND" ] && [ -n "${VERIFY_COMPOSE_TEST:-}${VERIFY_E2E_CMD:-}" ]; then
   if docker_ok; then
     export COMPOSE_PROJECT_NAME="verify-local-$$" COMPOSE_FILE="$COMPOSE_FILE_FOUND"
-    COMPOSE=(docker compose -f "$COMPOSE_FILE" -p "$COMPOSE_PROJECT_NAME")
-    run . "docker compose up -d --build --wait" "${COMPOSE[@]}" up -d --build --wait
-    case "${ROWS[-1]}" in *"| PASS |"*) STACK_UP=1 ;; esac
+    COMPOSE=("${DOCKER_BIN[@]}" compose -f "$COMPOSE_FILE" -p "$COMPOSE_PROJECT_NAME")
+    if compose_conflict_check "$COMPOSE_FILE_FOUND"; then
+      run . "docker compose up -d --build --wait" "${COMPOSE[@]}" up -d --build --wait
+      case "${ROWS[-1]}" in *"| PASS |"*) STACK_UP=1 ;; esac
+    fi
   else docker_missing; fi
 elif [ -n "$COMPOSE_FILE_FOUND" ]; then
   skip . "docker compose up" "VERIFY_COMPOSE_TEST not set"

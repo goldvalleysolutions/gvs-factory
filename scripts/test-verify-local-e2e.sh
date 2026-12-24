@@ -43,16 +43,26 @@ absent() {
   fi
 }
 
+# Passing scanner stubs so these probes measure e2e applicability, not host scanner installs.
+stub_scanners() {
+  bindir=$(mktemp -d)
+  printf '#!/bin/sh\nexit 0\n' > "$bindir/gitleaks"
+  printf '#!/bin/sh\nexit 0\n' > "$bindir/semgrep"
+  chmod +x "$bindir/gitleaks" "$bindir/semgrep"
+  echo "$bindir"
+}
+
 echo "=== 1. eligible docs N/A ==="
 setup
 printf 'VERIFY_E2E_NA_REASON=no application runtime, docs-only\n' > "$work/.verify-local.env"
 commit
-out=$(cd "$work" && bash scripts/verify-local.sh 2>&1) || true
+scanbin=$(stub_scanners)
+out=$(cd "$work" && PATH="$scanbin:$PATH" bash scripts/verify-local.sh 2>&1) || true
 check "eligible N/A row" "N/A (no application runtime, docs-only)"
 check "eligible overall PASS" "Overall: PASS"
 absent "eligible is not echo PASS" "echo '"
 absent "eligible is not SKIP N/A" "SKIP (browser e2e"
-rm -rf "$work"
+rm -rf "$work" "$scanbin"
 
 echo "=== 2. configured command stays applicable ==="
 setup
@@ -95,7 +105,7 @@ check "missing rationale FAIL" "FAIL (no tests/e2e/ and no VERIFY_E2E_CMD; docs-
 absent "missing rationale is not N/A" "N/A ("
 rm -rf "$work"
 
-echo "=== 6. missing scanner fails even with --allow-missing ==="
+echo "=== 6. missing scanner is INCOMPLETE even with --allow-missing ==="
 setup
 printf 'VERIFY_E2E_NA_REASON=no application runtime, docs-only\n' > "$work/.verify-local.env"
 commit
@@ -114,7 +124,8 @@ for d in $PATH; do
 done
 unset IFS
 out=$(cd "$work" && PATH="$bin:$np" bash scripts/verify-local.sh --allow-missing 2>&1) || true
-check "missing gitleaks is FAIL" "FAIL (MISSING: gitleaks not installed)"
+# Missing scanners are INCOMPLETE (not PASS, not FAIL) since reduced-mode / #29.
+check "missing gitleaks is INCOMPLETE" "INCOMPLETE (MISSING: gitleaks not installed"
 absent "missing gitleaks not skipped" "SKIP (MISSING: gitleaks"
 rm -rf "$work" "$bin"
 

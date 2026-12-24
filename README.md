@@ -38,13 +38,13 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ### Checking dependencies
 
-Run `factory doctor` to check all dependencies and see what's missing or misconfigured:
+Run `factory doctor` to check all dependencies and see what's missing or misconfigured. Node 20+ is required.
 
 ```bash
-node <plugin-root>/scripts/factory.mjs doctor
+sh <plugin-root>/scripts/factory-wrapper.sh doctor
 ```
 
-It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs). The doctor runs automatically at the start of each factory run.
+It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs). When Docker is installed but only reachable through `sudo -n docker`, doctor reports it as available via sudo. The doctor runs automatically at the start of each factory run.
 
 ### Reduced mode
 
@@ -154,9 +154,9 @@ The argument can also be a ticket URL or id. What happens:
 2. **Spec and estimate.** It shows the acceptance criteria and a cost estimate. Approve with `/factory-approve <id>`, or ask for changes.
 3. **Build, test, review.** This runs on its own. Only a failing test, a critical or high finding, or a failed check sends work back, and a second round covers only what failed.
 4. **Pull request.** It opens a PR into your main branch with an explanation: what changed, why, how to check it yourself, and anything left open.
-5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking.
+5. **Merge.** In `advise` mode it asks "Merge PR #n?". Reply, and it merges and finishes. In `auto` mode, small changes that pass every rule merge without asking. With `pipeline.unattended: true` it can also auto-approve the spec and auto-merge into `test` when rules PASS — never into `main` or production.
 
-Whenever it stops, its last message says exactly what it needs. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
+Whenever it stops, it writes a relayable message (who it is for, what it needs, how to answer) into the handoff for the host to deliver — it never ends silently. To pick an item up again after you've answered, run `/factory-resume <id>`. To see where things stand, run `/factory-status [id]`.
 
 ### Tickets
 
@@ -196,7 +196,7 @@ It works through every ready ticket, each in a fresh context. Questions, approva
 
 ## Merging, budgets and safety
 
-- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. By default these always come to you:
+- **Merging** follows `.factory/merge-policy.yaml`. `advise` checks everything, then asks you. `auto` merges tier 0 and 1 changes that pass every rule and an independent approver, and asks about the rest. `pipeline.unattended: true` auto-merges into a non-protected base (typically `test`) when rules PASS, and still asks — with a delivered message — when something escalates. By default these always come to you:
   - security, payments, data and infrastructure changes;
   - messages to real people, writing production data, making anything public, product decisions such as prices or public copy, and safety-critical logic;
   - edits to dependencies, CI or migrations;
