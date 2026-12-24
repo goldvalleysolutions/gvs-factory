@@ -48,7 +48,7 @@ Installing from the repository root fails because there is no `plugin.json` at t
 
 ### Grok Build (Agents Window)
 
-Import the plugin from Customize → Plugins, pointing at the `plugins/factory` subdirectory. The plugin's skills, hooks and agents load automatically.
+Import the plugin from Customize → Plugins → From GitHub Repository, using `github.com/goldvalleysolutions/gvs-factory`. The plugin's skills, hooks and agents load automatically.
 
 ### Grok Build (Terminal UI), GrokBot, or other hosts
 
@@ -72,7 +72,7 @@ For hooks (blocks destructive git commands), create `~/.grok/hooks/factory.json`
 }
 ```
 
-**Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). The agents are used internally by the factory engine; a clone install still works because the engine invokes them directly.
+**Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). A clone install still works: the harness dispatches agents into fresh sessions, or when it cannot start an agent, it reads the agent file's body and starts a new session with it (see `plugins/factory/HARNESS.md`).
 
 The clone auto-refreshes from `origin/main` at the start of each factory run. See [`INSTALL.md`](INSTALL.md) for full details.
 

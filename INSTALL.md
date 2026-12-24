@@ -36,7 +36,7 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
   grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory --trust
   ```
   Installing from the repository root fails because there is no `plugin.json` at that level. Using `grok plugin marketplace add <local-repo>` on a clone may register the wrong marketplace name (e.g. `src` instead of `gvs-factory`), so prefer the direct path. The plugin's 21 skills, 5 agents and guard hook load automatically.
-- **Grok Build / Agents Window:** has built-in plugin support. Import the plugin from the `plugins/factory` subdirectory via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks and agents load automatically.
+- **Grok Build / Agents Window:** has built-in plugin support. Import the repo `github.com/goldvalleysolutions/gvs-factory` via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks and agents load automatically.
 - **Grok Build / Terminal UI, GrokBot, or any host without built-in plugin import:** clone the repo to `~/.gvs-factory` (outside the project), symlink the skills directory so the host finds them, and configure the hooks. Add the section in step 3 to the project's `AGENTS.md`:
   ```bash
   git clone git@github.com:goldvalleysolutions/gvs-factory.git ~/.gvs-factory
@@ -54,7 +54,7 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
   }
   EOF
   ```
-  **Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). The agents are used internally by the factory engine; a clone install still works because the engine invokes them directly. If your host supports loading agents from a directory, symlink `~/.gvs-factory/plugins/factory/agents` as well.
+  **Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). A clone install still works: the harness dispatches agents into fresh sessions, or when it cannot start an agent, it reads the agent file's body and starts a new session with it (see `HARNESS.md`). If your host supports loading agents from a directory, symlink `~/.gvs-factory/plugins/factory/agents` as well.
 
 The plugin root is the `plugins/factory/` folder of the installed copy.
 

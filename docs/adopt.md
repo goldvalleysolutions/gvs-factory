@@ -31,7 +31,7 @@ grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory -
 
 Installing from the repository root fails because there is no `plugin.json` at that level.
 
-**Clone install (Grok Build Terminal UI, GrokBot):** See [`INSTALL.md`](../INSTALL.md) for the full setup. Note that clone installs load the skills and guard hook but not the factory agents; the engine invokes them directly.
+**Clone install (Grok Build Terminal UI, GrokBot):** See [`INSTALL.md`](../INSTALL.md) for the full setup. Note that clone installs load the skills and guard hook but not the factory agents; the harness dispatches agents into fresh sessions or reads the agent file's body when it cannot start an agent (see `HARNESS.md`).
 
 ## Set up the repo
 
