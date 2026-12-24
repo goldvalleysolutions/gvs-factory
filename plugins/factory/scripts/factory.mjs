@@ -1294,6 +1294,165 @@ export function refreshFactory(factoryDir = DEFAULT_FACTORY_DIR) {
   return { refreshed: true, skipped: false, reason: "updated", from: local.slice(0, 7), to: newHead, message: `Factory updated from ${local.slice(0, 7)} to ${newHead}` };
 }
 
+// ---- Doctor: dependency checks ---------------------------------------------------
+// Reports which dependencies are present, missing, or too old, with guidance on each.
+// Never installs anything. Suggests user-local installs, never Homebrew.
+
+function getVersion(cmd, args, extract) {
+  try {
+    const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 10000 });
+    if (r.status !== 0) return null;
+    return extract ? extract(r.stdout ?? "") : (r.stdout ?? "").trim();
+  } catch {
+    return null;
+  }
+}
+
+function checkNode() {
+  const version = getVersion("node", ["--version"], (s) => s.trim().replace(/^v/, ""));
+  if (!version) return { status: "missing", message: "Node.js is not installed" };
+  const major = parseInt(version.split(".")[0], 10);
+  if (major < 20) return { status: "too-old", version, message: `Node.js ${version} is too old (requires 20+)` };
+  return { status: "ok", version, message: `Node.js ${version}` };
+}
+
+function checkGit() {
+  const version = getVersion("git", ["--version"], (s) => s.match(/git version ([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "git is not installed" };
+  return { status: "ok", version, message: `git ${version}` };
+}
+
+function checkGh() {
+  const version = getVersion("gh", ["--version"], (s) => s.match(/gh version ([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "gh CLI is not installed (optional: needed for GitHub PRs and Issues)" };
+  const auth = spawnSync("gh", ["auth", "status"], { encoding: "utf8", timeout: 10000 });
+  if (auth.status !== 0) return { status: "not-configured", version, message: `gh ${version} is installed but not authenticated` };
+  return { status: "ok", version, message: `gh ${version} (authenticated)` };
+}
+
+function checkGitleaks() {
+  const version = getVersion("gitleaks", ["version"], (s) => s.match(/v?([\d.]+)/)?.[1]);
+  if (!version) return { status: "missing", message: "gitleaks is not installed (required for secret scanning)" };
+  return { status: "ok", version, message: `gitleaks ${version}` };
+}
+
+function checkSemgrep() {
+  const version = getVersion("semgrep", ["--version"], (s) => s.trim());
+  if (!version) return { status: "missing", message: "semgrep is not installed (required for code scanning)" };
+  return { status: "ok", version, message: `semgrep ${version}` };
+}
+
+function checkPython() {
+  for (const cmd of ["python3", "python"]) {
+    const version = getVersion(cmd, ["--version"], (s) => s.match(/Python ([\d.]+)/)?.[1]);
+    if (version) {
+      const parts = version.split(".").map((x) => parseInt(x, 10));
+      if (parts[0] >= 3 && parts[1] >= 10) return { status: "ok", version, message: `Python ${version} (for semgrep)` };
+      return { status: "too-old", version, message: `Python ${version} is too old (semgrep requires 3.10+)` };
+    }
+  }
+  return { status: "missing", message: "Python 3.10+ is not installed (required for semgrep)" };
+}
+
+function checkDocker(cwd) {
+  const hasDockerfile = fs.existsSync(path.join(cwd, "Dockerfile"));
+  const hasCompose = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].some((f) => fs.existsSync(path.join(cwd, f)));
+  const needed = hasDockerfile || hasCompose;
+  
+  const version = getVersion("docker", ["--version"], (s) => s.match(/Docker version ([\d.]+)/)?.[1]);
+  if (!version) {
+    if (needed) return { status: "missing", message: "Docker is not installed (required: this repo has Dockerfile or compose)" };
+    return { status: "not-needed", message: "Docker is not installed (not needed: no Dockerfile or compose)" };
+  }
+  const info = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10000 });
+  if (info.status !== 0) {
+    if (needed) return { status: "not-running", version, message: `Docker ${version} is installed but not running (required for this repo)` };
+    return { status: "not-running", version, message: `Docker ${version} is installed but not running` };
+  }
+  return { status: "ok", version, message: `Docker ${version} (running)` };
+}
+
+function checkTrivy(cwd) {
+  const hasDockerfile = fs.existsSync(path.join(cwd, "Dockerfile"));
+  const hasCompose = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].some((f) => fs.existsSync(path.join(cwd, f)));
+  const needed = hasDockerfile || hasCompose;
+  
+  const version = getVersion("trivy", ["--version"], (s) => s.match(/Version: ([\d.]+)/)?.[1]);
+  if (!version) {
+    if (needed) return { status: "missing", message: "trivy is not installed (required for container scanning when Docker is used)" };
+    return { status: "not-needed", message: "trivy is not installed (not needed: no Dockerfile or compose)" };
+  }
+  return { status: "ok", version, message: `trivy ${version}` };
+}
+
+function checkIntake(cwd) {
+  const configFile = path.join(factoryDir(cwd), "config.yaml");
+  if (!fs.existsSync(configFile)) return { status: "not-configured", message: "No .factory/config.yaml (run /factory-initialize)" };
+  const cfg = readConfig(cwd);
+  const mode = cfg?.intake?.mode || "manual";
+  const sources = cfg?.intake?.sources || [];
+  return { status: "ok", message: `Intake: ${mode} mode, sources: ${sources.join(", ") || "none"}` };
+}
+
+export function doctor(cwd = process.cwd()) {
+  const checks = [
+    { name: "node", ...checkNode(), required: true, install: "https://nodejs.org/ or nvm (https://github.com/nvm-sh/nvm)" },
+    { name: "git", ...checkGit(), required: true, install: "https://git-scm.com/downloads" },
+    { name: "gitleaks", ...checkGitleaks(), required: true, install: "https://github.com/gitleaks/gitleaks/releases (download binary to ~/.local/bin)" },
+    { name: "semgrep", ...checkSemgrep(), required: true, install: "pip install semgrep (into ~/.local/bin or a venv)" },
+    { name: "python", ...checkPython(), required: true, install: "https://www.python.org/downloads/" },
+    { name: "gh", ...checkGh(), required: false, install: "https://cli.github.com/ (then 'gh auth login')" },
+    { name: "docker", ...checkDocker(cwd), required: false, install: "https://docs.docker.com/get-docker/" },
+    { name: "trivy", ...checkTrivy(cwd), required: false, install: "https://aquasecurity.github.io/trivy/latest/getting-started/installation/" },
+    { name: "intake", ...checkIntake(cwd), required: false, install: "Run /factory-initialize to set up the project" },
+  ];
+  
+  const issues = checks.filter((c) => c.status !== "ok" && c.status !== "not-needed");
+  const requiredIssues = issues.filter((c) => c.required);
+  
+  return {
+    checks,
+    issues,
+    hasRequiredIssues: requiredIssues.length > 0,
+    summary: requiredIssues.length > 0
+      ? `${requiredIssues.length} required dependency issue(s) found`
+      : issues.length > 0
+        ? `All required dependencies OK; ${issues.length} optional issue(s)`
+        : "All dependencies OK",
+  };
+}
+
+export function formatDoctor(result) {
+  const lines = ["## Factory Doctor", ""];
+  const statusIcon = (s) => {
+    if (s === "ok") return "✓";
+    if (s === "not-needed") return "○";
+    if (s === "missing" || s === "too-old") return "✗";
+    return "!";
+  };
+  
+  for (const c of result.checks) {
+    const icon = statusIcon(c.status);
+    const req = c.required ? " (required)" : "";
+    lines.push(`${icon} ${c.name}: ${c.message}${req}`);
+    if (c.status !== "ok" && c.status !== "not-needed" && c.install) {
+      lines.push(`    Install: ${c.install}`);
+    }
+  }
+  
+  lines.push("");
+  lines.push(result.summary);
+  
+  if (result.hasRequiredIssues) {
+    lines.push("");
+    lines.push("Fix required issues before running the factory.");
+    lines.push("Do not use Homebrew on multi-account Macs (permission issues).");
+    lines.push("Install binaries to ~/.local/bin or use official standalone downloads.");
+  }
+  
+  return lines.join("\n");
+}
+
 // ---- CLI -------------------------------------------------------------------------
 
 function parseFlags(args) {
@@ -1421,9 +1580,15 @@ async function main(argv) {
       // Exit 1 for failure (not found, not a repo, fetch/merge failed)
       return r.refreshed || r.skipped ? 0 : 1;
     }
+    case "doctor": {
+      const r = doctor();
+      if (flags.json) console.log(JSON.stringify(r, null, 2));
+      else console.log(formatDoctor(r));
+      return r.hasRequiredIssues ? 1 : 0;
+    }
     default:
       console.error(
-        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory> ...",
+        "Usage: factory.mjs <init-profile|migrate-state|path|wip|new|stage|status|handoff|scope|ask|answer|approve|spend|raise|gate|deliver|delivered|decide|merge|merged|reject|done|fail|board|guard|telemetry|refresh-factory|doctor> ...",
       );
       return 1;
   }

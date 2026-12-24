@@ -13,12 +13,43 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ## What you need
 
-- **git and Node 20 or later.**
-- **A project that is a git repository** with an `origin` remote.
-- **Optional:**
-  - `gh`: opens GitHub PRs and reads GitHub Issues.
-  - gitleaks and Semgrep: secret and code scans. Without them, those checks are skipped with a note.
-  - Your agent's Trello, Atlassian (Jira), Linear or Figma connectors, if your work comes from there.
+### Required
+
+- **Node.js 20 or later.** The factory engine requires Node 20+. Without it, the factory cannot run.
+  - Install from [nodejs.org](https://nodejs.org/) or via [nvm](https://github.com/nvm-sh/nvm).
+- **git.** The project must be a git repository with an `origin` remote.
+  - Install from [git-scm.com](https://git-scm.com/downloads).
+- **gitleaks and Semgrep.** Security scanners for secret and code scanning.
+  - Without them, verification is **INCOMPLETE** (not PASS, not acceptable for merge).
+  - gitleaks: download from [github.com/gitleaks/gitleaks/releases](https://github.com/gitleaks/gitleaks/releases) to `~/.local/bin`.
+  - Semgrep: `pip install semgrep` (requires Python 3.10+). Install into `~/.local/bin` or a venv.
+
+### Optional
+
+- **gh CLI.** Opens GitHub PRs and reads GitHub Issues.
+  - Install from [cli.github.com](https://cli.github.com/), then run `gh auth login`.
+- **Docker and Trivy.** Required only when the repo has a Dockerfile or compose file.
+  - Docker: [docs.docker.com/get-docker](https://docs.docker.com/get-docker/).
+  - Trivy: [aquasecurity.github.io/trivy](https://aquasecurity.github.io/trivy/latest/getting-started/installation/).
+- **Your agent's connectors** for Trello, Atlassian (Jira), Linear or Figma, if your work comes from there.
+
+### Checking dependencies
+
+Run `factory doctor` to check all dependencies and see what's missing or misconfigured:
+
+```bash
+node <plugin-root>/scripts/factory.mjs doctor
+```
+
+It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs).
+
+### Reduced mode
+
+When a dependency is missing, the factory keeps going where it can:
+- **Guard hook:** lets commands through with a warning that the guard is not protecting the session.
+- **Telemetry hook:** skips silently (harmless).
+- **Engine:** without Node 20+ it cannot run at all; stops with a clear message and install guidance.
+- **Scanners:** if gitleaks or Semgrep is missing, verification is **INCOMPLETE** (not PASS, not FAIL). Work can continue, but a merge decision must not treat INCOMPLETE as passing.
 
 ## 1. Install the plugin (once per machine)
 

@@ -755,3 +755,126 @@ test("plugin files are consistent", () => {
     for (const [, cmd] of fs.readFileSync(file, "utf8").matchAll(/`([a-z-]+) <id>/g))
       assert.match(engine, new RegExp(`case "${cmd}"`), `${path.relative(root, file)} names engine command ${cmd}`);
 });
+
+// ---- New tests for dependency checking and reduced mode ----
+
+test("doctor reports dependency status", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  assert.ok(Array.isArray(result.checks), "doctor returns checks array");
+  assert.ok(result.checks.some((c) => c.name === "node"), "doctor checks node");
+  assert.ok(result.checks.some((c) => c.name === "git"), "doctor checks git");
+  assert.ok(result.checks.some((c) => c.name === "gitleaks"), "doctor checks gitleaks");
+  assert.ok(result.checks.some((c) => c.name === "semgrep"), "doctor checks semgrep");
+  assert.ok(result.checks.some((c) => c.name === "intake"), "doctor checks intake config");
+  assert.ok(typeof result.summary === "string", "doctor has summary");
+  // Node should be ok since we're running in Node
+  const nodeCheck = result.checks.find((c) => c.name === "node");
+  assert.equal(nodeCheck.status, "ok", "node should be detected as ok");
+  assert.match(nodeCheck.version, /^\d+\.\d+/, "node version is a semver");
+  // Git should be ok since tests run in git repos
+  const gitCheck = result.checks.find((c) => c.name === "git");
+  assert.equal(gitCheck.status, "ok", "git should be detected as ok");
+});
+
+test("doctor CLI returns JSON with --json flag", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const r = spawnSync("node", [CLI, "doctor", "--json"], { cwd, encoding: "utf8" });
+  const result = JSON.parse(r.stdout);
+  assert.ok(Array.isArray(result.checks), "JSON output has checks array");
+  assert.ok("summary" in result, "JSON output has summary");
+});
+
+test("doctor formatDoctor produces readable output", () => {
+  const result = {
+    checks: [
+      { name: "node", status: "ok", version: "20.0.0", message: "Node.js 20.0.0", required: true },
+      { name: "gitleaks", status: "missing", message: "gitleaks not installed", required: true, install: "https://example.com" },
+    ],
+    issues: [{ name: "gitleaks", status: "missing" }],
+    hasRequiredIssues: true,
+    summary: "1 required dependency issue(s) found",
+  };
+  const output = f.formatDoctor(result);
+  assert.match(output, /Factory Doctor/, "output has title");
+  assert.match(output, /✓ node/, "shows checkmark for ok");
+  assert.match(output, /✗ gitleaks/, "shows X for missing");
+  assert.match(output, /Install:/, "shows install guidance");
+  assert.match(output, /Do not use Homebrew/, "warns about Homebrew");
+});
+
+test("node-check.sh detects node availability", () => {
+  const checkScript = path.resolve(import.meta.dirname, "../scripts/node-check.sh");
+  // Test that check_node function works (we're running in Node, so it should succeed)
+  const r = spawnSync("sh", ["-c", `. "${checkScript}" && check_node && echo "NODE_CMD=$NODE_CMD"`], { encoding: "utf8" });
+  assert.equal(r.status, 0, "check_node should succeed when node is available");
+  assert.match(r.stdout, /NODE_CMD=node/, "NODE_CMD should be set to node");
+});
+
+test("guard-wrapper.sh runs guard when node is available", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../hooks/guard-wrapper.sh");
+  // Test with a safe command
+  const r = spawnSync("sh", [wrapper], { input: JSON.stringify({ command: "npm test" }), encoding: "utf8" });
+  assert.equal(r.status, 0, "guard-wrapper should allow safe commands");
+  // Test with a blocked command
+  const blocked = spawnSync("sh", [wrapper], { input: JSON.stringify({ command: "git reset --hard" }), encoding: "utf8" });
+  assert.equal(blocked.status, 2, "guard-wrapper should block dangerous commands");
+});
+
+test("telemetry-wrapper.sh runs without error", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../hooks/telemetry-wrapper.sh");
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  // Should succeed silently
+  const r = spawnSync("sh", [wrapper], { input: JSON.stringify({ tool_name: "Shell", cwd }), encoding: "utf8" });
+  assert.equal(r.status, 0, "telemetry-wrapper should succeed");
+});
+
+test("factory-wrapper.sh runs factory when node is available", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../scripts/factory-wrapper.sh");
+  // Run a simple command
+  const r = spawnSync("sh", [wrapper, "path"], { cwd: tmp(), encoding: "utf8" });
+  assert.equal(r.status, 0, "factory-wrapper should run factory commands");
+});
+
+test("verify-local.sh exits with correct codes", () => {
+  // This test checks the exit codes are defined correctly in the script
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  // Check the final output section has the right exit codes
+  assert.match(content, /echo "Overall: PASS"[\s\S]*exit 0/, "exit 0 is for PASS");
+  assert.match(content, /echo "Overall: FAIL"[\s\S]*exit 1/, "exit 1 is for FAIL");
+  assert.match(content, /echo "Overall: INCOMPLETE[\s\S]*exit 3/, "exit 3 is for INCOMPLETE");
+  assert.match(content, /INCOMPLETE=0/, "INCOMPLETE tracking variable exists");
+  assert.match(content, /REDUCED_MODE/, "REDUCED_MODE flag exists");
+});
+
+test("verify-local.sh includes node check", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /check_node/, "script has node check function");
+  assert.match(content, /Node\.js 20/, "script mentions Node 20 requirement");
+  assert.match(content, /factory doctor/, "script suggests factory doctor");
+});
+
+test("verify-local.sh supports reduced mode for missing scanners", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /REDUCED_MODE/, "script has REDUCED_MODE variable");
+  assert.match(content, /--reduced/, "script accepts --reduced flag");
+  assert.match(content, /VERIFY_REDUCED/, "script reads VERIFY_REDUCED env var");
+  assert.match(content, /INCOMPLETE.*MISSING.*gitleaks/, "gitleaks missing in reduced mode is INCOMPLETE");
+  assert.match(content, /INCOMPLETE.*MISSING.*semgrep/, "semgrep missing in reduced mode is INCOMPLETE");
+});
+
+test("hooks.json uses shell wrappers", () => {
+  const hooks = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../hooks/hooks.json"), "utf8"));
+  const guardCmd = hooks.hooks.PreToolUse[0].hooks[0].command;
+  const telemetryCmd = hooks.hooks.PostToolUse[0].hooks[0].command;
+  assert.match(guardCmd, /guard-wrapper\.sh/, "guard uses shell wrapper");
+  assert.match(telemetryCmd, /telemetry-wrapper\.sh/, "telemetry uses shell wrapper");
+  assert.match(guardCmd, /^sh /, "guard wrapper invoked with sh");
+  assert.match(telemetryCmd, /^sh /, "telemetry wrapper invoked with sh");
+});

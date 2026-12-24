@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # verify-local.sh: run all checks locally and print a Markdown "Local verification" block.
-# Usage: verify-local.sh [--allow-missing] [-h]
+# Usage: verify-local.sh [--allow-missing] [--reduced] [-h]
 # Env:   SEMGREP_CONFIG=p/ci (default) or auto
 #        VERIFY_DIRS="frontend backend"  directories to check (default: auto-detect . and first-level subdirs)
 #        VERIFY_COMPOSE_FILE=compose.yaml  compose file (default: auto-detect compose.yaml/yml, docker-compose.yaml/yml at the root)
@@ -15,18 +15,53 @@
 #        VERIFY_DOCKER_BUILD_ARGS="--network host"  extra flags for docker build (not compose)
 #        VERIFY_SKIP="mypy"  checks to skip (first word or full label); reason: VERIFY_SKIP_REASON
 #          (gitleaks and semgrep are never skipped)
+#        VERIFY_REDUCED=1  reduced mode: missing scanners mark INCOMPLETE instead of FAIL
 #        A repo may set any VERIFY_* / SEMGREP_CONFIG in .verify-local.env (KEY=VALUE lines; the environment wins)
-# Exit:  non-zero if any check FAILs, a required tool is MISSING, or the tree is dirty.
+# Exit:  0 = PASS, 1 = FAIL, 3 = INCOMPLETE (missing scanner in reduced mode), 2 = error
 set -u
 
 ALLOW_MISSING=0
+REDUCED_MODE=${VERIFY_REDUCED:-0}
 for arg in "$@"; do
   case "$arg" in
     --allow-missing) ALLOW_MISSING=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    --reduced) REDUCED_MODE=1 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+# Check Node 20+ is available (required for factory engine)
+check_node() {
+  local node_cmd=""
+  for cmd in node nodejs; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      node_cmd="$cmd"
+      break
+    fi
+  done
+  if [ -z "$node_cmd" ]; then
+    echo "Error: Node.js is not installed." >&2
+    echo "The gvs-factory engine requires Node.js 20 or later." >&2
+    echo "Install from: https://nodejs.org/ or https://github.com/nvm-sh/nvm" >&2
+    return 1
+  fi
+  local version major
+  version=$("$node_cmd" --version 2>/dev/null | sed 's/^v//')
+  major=$(echo "$version" | cut -d. -f1)
+  case "$major" in ''|*[!0-9]*) echo "Error: Could not parse Node.js version" >&2; return 1 ;; esac
+  if [ "$major" -lt 20 ]; then
+    echo "Error: Node.js $version is too old. Requires 20 or later." >&2
+    return 1
+  fi
+  return 0
+}
+
+# Node is required for the factory gate; check it first.
+if ! check_node; then
+  echo "Run 'factory doctor' (once Node is available) to check all dependencies." >&2
+  exit 2
+fi
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
 cd "$ROOT" || exit 2
@@ -46,6 +81,7 @@ read -r -a BUILD_ARGS <<<"${VERIFY_DOCKER_BUILD_ARGS:-}"
 LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/verify-local.XXXXXX")
 ROWS=()
 FAILED=0
+INCOMPLETE=0
 
 have() { command -v "$1" >/dev/null 2>&1; }
 add_row() { ROWS+=("| \`$1\` | $2 | $3 |"); }
@@ -231,13 +267,38 @@ if [ -n "${COMPOSE+x}" ]; then
   run . "docker compose down -v" "${COMPOSE[@]}" down -v --remove-orphans
 fi
 
-# Repo-wide security scans (never skipped; missing or failing scanners are FAIL)
-if have gitleaks; then run . "gitleaks detect --no-git ." --required gitleaks detect --no-git --source . --redact --no-banner
-else add_row "gitleaks" "FAIL (MISSING: gitleaks not installed)" "0s"; FAILED=1; fi
+# Repo-wide security scans (never skipped; missing scanners are INCOMPLETE in reduced mode, FAIL otherwise)
+# INCOMPLETE is distinct from PASS: a merge decision must not treat INCOMPLETE as passing.
+if have gitleaks; then
+  run . "gitleaks detect --no-git ." --required gitleaks detect --no-git --source . --redact --no-banner
+else
+  if [ "$REDUCED_MODE" = 1 ]; then
+    add_row "gitleaks" "INCOMPLETE (MISSING: gitleaks not installed; install to complete verification)" "0s"
+    INCOMPLETE=1
+    echo "Warning: gitleaks not installed. Verification is INCOMPLETE." >&2
+    echo "  Install from: https://github.com/gitleaks/gitleaks/releases" >&2
+    echo "  Download the binary to ~/.local/bin and add it to PATH." >&2
+  else
+    add_row "gitleaks" "FAIL (MISSING: gitleaks not installed)" "0s"
+    FAILED=1
+  fi
+fi
 # Semgrep free registry rules. p/ci works with metrics off (--config auto requires metrics on).
 SEMGREP_CONFIG=${SEMGREP_CONFIG:-p/ci}
-if have semgrep; then run . "semgrep scan --config $SEMGREP_CONFIG --error" --required semgrep scan --config "$SEMGREP_CONFIG" --error --quiet --metrics=off --disable-version-check
-else add_row "semgrep" "FAIL (MISSING: semgrep not installed)" "0s"; FAILED=1; fi
+if have semgrep; then
+  run . "semgrep scan --config $SEMGREP_CONFIG --error" --required semgrep scan --config "$SEMGREP_CONFIG" --error --quiet --metrics=off --disable-version-check
+else
+  if [ "$REDUCED_MODE" = 1 ]; then
+    add_row "semgrep" "INCOMPLETE (MISSING: semgrep not installed; install to complete verification)" "0s"
+    INCOMPLETE=1
+    echo "Warning: semgrep not installed. Verification is INCOMPLETE." >&2
+    echo "  Install with: pip install semgrep (into ~/.local/bin or a venv)" >&2
+    echo "  Requires Python 3.10+." >&2
+  else
+    add_row "semgrep" "FAIL (MISSING: semgrep not installed)" "0s"
+    FAILED=1
+  fi
+fi
 
 [ $DIRTY -eq 1 ] && FAILED=1
 
@@ -256,5 +317,13 @@ cat <<OUT
 OUT
 printf '%s\n' "${ROWS[@]}"
 echo
-if [ $FAILED -eq 0 ]; then echo "Overall: PASS"; else echo "Overall: FAIL"; fi
-exit $FAILED
+if [ $FAILED -eq 1 ]; then
+  echo "Overall: FAIL"
+  exit 1
+elif [ $INCOMPLETE -eq 1 ]; then
+  echo "Overall: INCOMPLETE (missing scanner; not acceptable for merge)"
+  exit 3
+else
+  echo "Overall: PASS"
+  exit 0
+fi
