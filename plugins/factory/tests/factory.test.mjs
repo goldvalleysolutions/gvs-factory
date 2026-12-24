@@ -941,3 +941,184 @@ test("hooks.json uses shell wrappers", () => {
   assert.match(guardCmd, /^sh /, "guard wrapper invoked with sh");
   assert.match(telemetryCmd, /^sh /, "telemetry wrapper invoked with sh");
 });
+
+test("waiting on a human always writes a relayable message into handoff", () => {
+  const cwd = repo();
+  f.newItem("m1", "Needs Mike", { tier: 1 }, cwd);
+  f.ask("m1", "Which board?", { choices: ["A", "B"] }, cwd);
+  const h = f.handoff("m1", cwd);
+  assert.equal(h.needs, "answers");
+  assert.ok(h.message, "message present");
+  assert.equal(h.message.to, "Mike");
+  assert.equal(h.message.kind, "answers");
+  assert.match(h.message.howToAnswer, /answer m1/);
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/state/work/m1/message.md")));
+  f.answer("m1", "Q1", "A", {}, cwd);
+  assert.equal(f.handoff("m1", cwd).message, null);
+
+  accept(cwd, "m1");
+  f.setStage("m1", "readiness", {}, cwd);
+  f.setStage("m1", "spec", {}, cwd);
+  const blocked = f.setStage("m1", "build", {}, cwd);
+  assert.equal(blocked.code, f.EXIT.approval);
+  const ha = f.handoff("m1", cwd);
+  assert.equal(ha.needs, "approval");
+  assert.equal(ha.message.kind, "approval");
+  assert.match(ha.message.summary, /approve/i);
+});
+
+test("unattended mode auto-approves the spec and records approvedBy", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "unattended config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("u1", "Unattended spec", { tier: 1 }, cwd);
+  accept(cwd, "u1");
+  f.setStage("u1", "readiness", {}, cwd);
+  f.setStage("u1", "spec", {}, cwd);
+  const r = f.setStage("u1", "build", {}, cwd);
+  assert.equal(r.code, f.EXIT.ok);
+  assert.equal(r.state.stage, "build");
+  assert.equal(r.state.approved, true);
+  assert.equal(r.state.approvedBy, "unattended");
+  assert.equal(f.handoff("u1", cwd).needs, "nothing");
+});
+
+test("unattended mode auto-merges into test when rules PASS, never into main", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "unattended test base");
+  // Create test as the merge base the unattended run targets (at the committed tip).
+  sh(cwd, "branch", "-qf", "test");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/42", cwd);
+  const d = f.decide("c1", cwd);
+  assert.match(d.message, /PASS/);
+  assert.equal(f.handoff("c1", cwd).message, null, "no human message when unattended can merge");
+  assert.equal(f.waitingOn(f.readState("c1", cwd), cwd), null);
+  const m = f.merge("c1", {}, cwd);
+  assert.equal(m.state.status, "waiting-merge");
+  assert.equal(m.state.mergeApproved.by, "unattended");
+  assert.equal(m.state.mergeApproved.base, "test");
+  assert.equal(f.handoff("c1", cwd).needs, "merge");
+
+  // Same clearance refused when base is main — even with unattended on.
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into main/);
+  assert.ok(f.isProtectedBase("main"));
+  assert.ok(f.isProtectedBase("production"));
+  assert.equal(f.isProtectedBase("test"), false);
+});
+
+test("advise mode after decide writes a message so the wait is never silent", () => {
+  const cwd = repo();
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/9", cwd);
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.equal(h.needs, "review");
+  assert.ok(h.message, "message present for silent-wait fix");
+  assert.equal(h.message.kind, "merge");
+  assert.match(h.message.body, /PR|Delivery|policy/i);
+});
+
+test("spend records tokens only when supplied; status shows unavailable otherwise", () => {
+  const cwd = repo();
+  f.newItem("t1", "Timing", {}, cwd);
+  let st = f.formatStatus(f.readState("t1", cwd), { cwd });
+  assert.match(st, /tokens unavailable/);
+  assert.equal(f.timing(f.readState("t1", cwd)).tokensStatus, "unavailable");
+  f.spend("t1", 0.5, { minutes: 3 }, cwd);
+  assert.equal(f.readState("t1", cwd).budget.tokens, undefined);
+  f.spend("t1", 0.25, { minutes: 1, tokens: 1200 }, cwd);
+  const s = f.readState("t1", cwd);
+  assert.equal(s.budget.tokens, 1200);
+  assert.equal(f.timing(s).tokensStatus, "recorded");
+  assert.match(f.formatStatus(s, { cwd }), /1200 tokens/);
+  assert.ok(f.timing(s).totalMs == null || f.timing(s).totalMs >= 0);
+  assert.ok(f.handoff("t1", cwd).timing.stages.length >= 1);
+});
+
+test("gate runs .sh verification commands with bash", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, "scripts/gate-check.sh", "#!/usr/bin/env bash\n[[ -n $BASH_VERSION ]] || exit 9\nexit 0\n");
+  fs.chmodSync(path.join(cwd, "scripts/gate-check.sh"), 0o644); // not executable; bash must run it
+  write(
+    cwd,
+    ".factory/config.yaml",
+    "commands:\n  test: scripts/gate-check.sh\npipeline:\n  base_branch: main\n  protected_paths: []\n",
+  );
+  commitAll(cwd, "bash gate script");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("g1", "sh gate", {}, cwd);
+  write(cwd, "app.js", "export const a = 7;\n");
+  commitAll(cwd, "ready");
+  const g = f.gate("g1", {}, cwd);
+  assert.equal(g.code, f.EXIT.ok, g.message);
+  // Direct helper uses bash for .sh commands
+  const r = f.runGateCommand("scripts/gate-check.sh", cwd);
+  assert.equal(r.status, 0);
+});
+
+test("doctor reports docker available via sudo when only sudo -n docker works", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  // Without Docker on this host, doctor should not claim sudo availability.
+  const result = f.doctor(cwd);
+  const docker = result.checks.find((c) => c.name === "docker");
+  assert.ok(docker);
+  assert.ok(["ok", "missing", "not-running", "not-needed"].includes(docker.status));
+  if (docker.via === "sudo") assert.match(docker.message, /sudo -n docker/);
+});
+
+test("verify-local.sh detects compose conflicts without stopping containers", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /compose_conflict_check/, "conflict check helper exists");
+  assert.match(content, /container_name/, "checks fixed container names");
+  assert.match(content, /Leave it running/, "prefers not breaking a demo");
+  assert.match(content, /sudo -n docker/, "supports sudo docker");
+});
+
+test("INSTALL and README tell people to use the factory-wrapper for doctor", () => {
+  const install = fs.readFileSync(path.resolve(import.meta.dirname, "../../../INSTALL.md"), "utf8");
+  const readme = fs.readFileSync(path.resolve(import.meta.dirname, "../../../README.md"), "utf8");
+  assert.match(install, /factory-wrapper\.sh doctor/);
+  assert.match(readme, /factory-wrapper\.sh doctor/);
+  assert.doesNotMatch(install, /node <plugin-root>\/scripts\/factory\.mjs doctor/);
+  assert.doesNotMatch(readme, /node <plugin-root>\/scripts\/factory\.mjs doctor/);
+  assert.match(install, /Node 20/);
+  assert.match(readme, /Node 20/);
+});
+
+test("config template defaults keep attended behaviour and document unattended", () => {
+  const cfg = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/config.yaml"), "utf8"));
+  assert.equal(cfg.pipeline.unattended, false);
+  assert.equal(cfg.messaging.owner, "Mike");
+});

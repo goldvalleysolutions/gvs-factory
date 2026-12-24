@@ -12,10 +12,12 @@
 //   new <id> <title> [--tier N] [--source S]  start a work item in <state dir>/work/<id>/
 //   stage <id> <stage> [--note text]       move a work item to a stage (refused without evidence)
 //   status [<id>] [--json] [--brief]       print status (one item or all open items)
-//   ask <id> <question> [--choices a|b|c]  record a question; status becomes waiting (exit 10)
+//   ask <id> <question> [--choices a|b|c]  record a question; status becomes waiting (exit 10);
+//                                          writes a relayable human message into state and handoff
 //   answer <id> <qid> <answer>             record an answer; status becomes running
 //   approve <id>                           approve the spec (and its budget)
-//   spend <id> <usd> [--minutes N]         add spend; warns at 100%, stops at 150% (exit 11)
+//   spend <id> <usd> [--minutes N] [--tokens N]  add spend; tokens only when the host supplies them;
+//                                          warns at 100%, stops at 150% (exit 11)
 //   raise <id> <usd> <reason>              raise the budget estimate (recorded; the spec gets an amendment)
 //   gate <id> [--sync]                     run the project's checks from the base branch's config, after the
 //                                          protected-path and quality-floor checks (exit 12 on fail)
@@ -55,11 +57,26 @@ const DEFAULT_PROTECTED = [".factory/config.yaml", ".factory/merge-policy.yaml",
 const COMMAND_ORDER = ["install", "lint", "typecheck", "test", "e2e", "build", "audit", "secrets"];
 // Surfaces that always come to the human, whatever the merge mode: intake records them per item.
 export const ESCALATE_SURFACES = ["security", "payments", "data", "infra", "messaging", "production-data", "public", "product-decision", "safety"];
+// Branches unattended mode must never merge into. Production publishes stay a human decision too.
+export const PROTECTED_BASES = ["main", "master", "production", "prod"];
 
 export class Refused extends Error {}
 const refuse = (msg) => {
   throw new Refused(msg);
 };
+
+export function isProtectedBase(branch) {
+  return PROTECTED_BASES.includes(String(branch ?? "").trim().toLowerCase());
+}
+
+export function unattendedEnabled(cwd) {
+  return !!readConfig(cwd)?.pipeline?.unattended;
+}
+
+export function messageRecipient(cwd) {
+  const cfg = readConfig(cwd);
+  return cfg?.messaging?.owner || cfg?.pipeline?.unattended_owner || "Mike";
+}
 
 export function factoryDir(cwd = process.cwd()) {
   return path.join(cwd, ".factory");
@@ -278,6 +295,90 @@ export function telemetry(event, cwd) {
   if (!fs.existsSync(factoryDir(cwd))) return;
   fs.mkdirSync(dir, { recursive: true });
   fs.appendFileSync(path.join(dir, "events.jsonl"), JSON.stringify({ at: now(), ...event }) + "\n");
+}
+
+// ---- Human messages (host relays; the engine never sends) ---------------------------
+// When the factory needs a person, it writes a clear message into state and exposes it
+// on `handoff`. The host (Grok Bot, Claude Code, Cursor, …) delivers it and brings the
+// answer back. See HARNESS.md "Human messages".
+
+function clearHumanMessage(s) {
+  delete s.message;
+}
+
+export function formatHumanMessage(message) {
+  if (!message) return "";
+  const choices = (message.choices ?? []).length
+    ? ["", "Choices:", ...message.choices.map((c, i) => `${i + 1}. ${c}`), "- Or write your own answer."]
+    : [];
+  return [
+    `To: ${message.to}`,
+    `Kind: ${message.kind}`,
+    `Work item: ${message.workItem.id} — ${message.workItem.title}`,
+    `Stage: ${message.workItem.stage} (${message.workItem.status})`,
+    "",
+    message.summary,
+    "",
+    message.body,
+    ...choices,
+    "",
+    `How to answer: ${message.howToAnswer}`,
+    "",
+  ].join("\n");
+}
+
+// Records a relayable message for the human. Call whenever the run stops for a person.
+export function setHumanMessage(s, { kind, summary, body, howToAnswer, choices = [] }, cwd) {
+  const message = {
+    to: messageRecipient(cwd),
+    kind,
+    workItem: { id: s.id, title: s.title, stage: s.stage, status: s.status },
+    summary,
+    body,
+    howToAnswer,
+    choices,
+    createdAt: now(),
+  };
+  s.message = message;
+  fs.writeFileSync(path.join(workDir(s.id, cwd), "message.md"), formatHumanMessage(message));
+  return message;
+}
+
+// Wall-clock per stage from history timestamps. Tokens only when the host reported them.
+export function timing(s) {
+  const history = s.history ?? [];
+  const stages = [];
+  for (let i = 0; i < history.length; i++) {
+    const start = history[i].at;
+    const end = i + 1 < history.length ? history[i + 1].at : s.updatedAt;
+    const ms = Date.parse(end) - Date.parse(start);
+    stages.push({
+      stage: history[i].stage,
+      startedAt: start,
+      endedAt: end,
+      elapsedMs: Number.isFinite(ms) && ms >= 0 ? ms : null,
+      note: history[i].note ?? null,
+    });
+  }
+  const totalMs = s.createdAt && s.updatedAt ? Date.parse(s.updatedAt) - Date.parse(s.createdAt) : null;
+  const tokens = s.budget?.tokens;
+  return {
+    stages,
+    totalMs: Number.isFinite(totalMs) && totalMs >= 0 ? totalMs : null,
+    tokens: tokens == null ? null : tokens,
+    tokensStatus: tokens == null ? "unavailable" : "recorded",
+  };
+}
+
+function formatElapsed(ms) {
+  if (ms == null || !Number.isFinite(ms)) return "unknown";
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (min < 60) return rem ? `${min}m ${rem}s` : `${min}m`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h ${min % 60}m`;
 }
 
 function copyTree(src, dest, force) {
@@ -675,10 +776,35 @@ export function setStage(id, stage, { note } = {}, cwd) {
   const from = STAGES.indexOf(s.stage);
   const to = STAGES.indexOf(stage);
   if (to > STAGES.indexOf("approval") && !s.approved) {
-    s.stage = "approval";
-    s.status = "waiting-approval";
-    writeState(s, cwd);
-    return { state: s, code: EXIT.approval };
+    const cfg = readConfig(cwd);
+    const canAuto =
+      unattendedEnabled(cwd) || (!!cfg?.pipeline?.auto_approve_tier0 && Number(s.tier) === 0);
+    if (canAuto) {
+      s.approved = true;
+      s.approvedAt = now();
+      s.approvedBy = unattendedEnabled(cwd) ? "unattended" : "tier0-auto";
+      clearHumanMessage(s);
+      // Fall through: move into the requested stage with approval already recorded.
+    } else {
+      s.stage = "approval";
+      s.status = "waiting-approval";
+      setHumanMessage(
+        s,
+        {
+          kind: "approval",
+          summary: `Please approve the spec and estimate for “${s.title}”.`,
+          body: [
+            `Work item \`${s.id}\` is ready for your approval.`,
+            "Review the three-line summary, acceptance criteria and estimate in the spec, then approve or reject.",
+          ].join("\n"),
+          howToAnswer: `Reply on this channel, or run \`/factory-approve ${s.id}\` to approve.`,
+          choices: ["Approve", "Reject / needs changes"],
+        },
+        cwd,
+      );
+      writeState(s, cwd);
+      return { state: s, code: EXIT.approval };
+    }
   }
   if (to > from + 1 && !(s.stage === "spec" && stage === "build")) refuse(`Can't jump from ${s.stage} to ${stage}`);
   if (to < from) {
@@ -713,10 +839,22 @@ export function setStage(id, stage, { note } = {}, cwd) {
 export function ask(id, question, { choices } = {}, cwd) {
   const s = readState(id, cwd);
   const qid = `Q${s.questions.length + 1}`;
-  s.questions.push({ id: qid, question, choices: choices ?? [], askedAt: now(), answer: null });
+  const opts = choices?.length ? choices : [];
+  s.questions.push({ id: qid, question, choices: opts, askedAt: now(), answer: null });
   s.status = "waiting";
-  const opts = choices?.length ? `\n\nChoices:\n${choices.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n- Or write your own answer.` : "";
-  fs.appendFileSync(path.join(workDir(id, cwd), "questions.md"), `\n## ${qid}\n\n${question}${opts}\n`);
+  const choiceBlock = opts.length ? `\n\nChoices:\n${opts.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n- Or write your own answer.` : "";
+  fs.appendFileSync(path.join(workDir(id, cwd), "questions.md"), `\n## ${qid}\n\n${question}${choiceBlock}\n`);
+  setHumanMessage(
+    s,
+    {
+      kind: "answers",
+      summary: question,
+      body: `Work item \`${s.id}\` (“${s.title}”) needs your answer to ${qid}.`,
+      howToAnswer: `Reply on this channel with your choice or free text. The host records it with \`answer ${id} ${qid} <text>\`, then resumes.`,
+      choices: opts,
+    },
+    cwd,
+  );
   writeState(s, cwd);
   return { state: s, qid, code: EXIT.waiting };
 }
@@ -728,7 +866,10 @@ export function answer(id, qid, text, { grantRound = false } = {}, cwd) {
   q.answer = text;
   q.answeredAt = now();
   fs.appendFileSync(path.join(workDir(id, cwd), "answers.md"), `\n## ${qid}\n\n${text}\n`);
-  if (s.questions.every((x) => x.answer !== null) && s.status === "waiting") s.status = "running";
+  if (s.questions.every((x) => x.answer !== null) && s.status === "waiting") {
+    s.status = "running";
+    clearHumanMessage(s);
+  }
   // Only an answer that asks for another round grants one: exactly one, past the limit if it was reached.
   if (grantRound) {
     s.reworkGranted = true;
@@ -745,6 +886,8 @@ export function approve(id, cwd) {
   const s = readState(id, cwd);
   s.approved = true;
   s.approvedAt = now();
+  s.approvedBy = s.approvedBy ?? "human";
+  clearHumanMessage(s);
   if (s.stage === "approval") {
     s.stage = "build";
     s.round = Math.max(1, s.round ?? 0);
@@ -755,10 +898,13 @@ export function approve(id, cwd) {
   return { state: s, code: EXIT.ok };
 }
 
-export function spend(id, usd, { minutes = 0 } = {}, cwd) {
+export function spend(id, usd, { minutes = 0, tokens } = {}, cwd) {
   const s = readState(id, cwd);
   s.budget.spentUsd = Math.round((s.budget.spentUsd + Number(usd)) * 100) / 100;
   s.budget.minutes += Number(minutes);
+  if (tokens != null && tokens !== "" && Number.isFinite(Number(tokens))) {
+    s.budget.tokens = (s.budget.tokens ?? 0) + Number(tokens);
+  }
   const ratio = s.budget.spentUsd / s.budget.estimateUsd;
   let code = EXIT.ok;
   let message = null;
@@ -766,6 +912,20 @@ export function spend(id, usd, { minutes = 0 } = {}, cwd) {
     s.status = "budget-stop";
     code = EXIT.budget;
     message = `Stopped: spent $${s.budget.spentUsd} of a $${s.budget.estimateUsd} estimate (150% cap).`;
+    setHumanMessage(
+      s,
+      {
+        kind: "budget",
+        summary: `Budget stop on “${s.title}”: $${s.budget.spentUsd} of $${s.budget.estimateUsd}.`,
+        body: [
+          `Work item \`${s.id}\` hit the 150% spend cap.`,
+          "Raise the estimate to continue, or stop the item.",
+        ].join("\n"),
+        howToAnswer: `Reply with a new estimate (the host runs \`raise ${id} <usd> <reason>\` then resumes), or reject the item.`,
+        choices: ["Raise the budget", "Stop / reject"],
+      },
+      cwd,
+    );
   } else if (ratio >= 1 && !s.budget.warned) {
     s.budget.warned = true;
     message = `Warning: spend has reached the $${s.budget.estimateUsd} estimate.`;
@@ -779,7 +939,10 @@ export function raise(id, usd, reason, cwd) {
   s.budget.history = [...(s.budget.history ?? []), { at: now(), from: s.budget.estimateUsd, to: Number(usd), reason }];
   s.budget.estimateUsd = Number(usd);
   s.budget.warned = false;
-  if (s.status === "budget-stop") s.status = "running";
+  if (s.status === "budget-stop") {
+    s.status = "running";
+    clearHumanMessage(s);
+  }
   writeState(s, cwd);
   return { state: s, code: EXIT.ok };
 }
@@ -805,6 +968,24 @@ function commandsFromBase(cwd) {
 
 function tail(text, n = 30) {
   return String(text).split(/\r?\n/).slice(-n).join("\n");
+}
+
+// Gate commands run through a shell. Bash scripts (.sh) need bash: Node's default shell is
+// /bin/sh (often dash), which rejects bashisms when the command is invoked as `sh script.sh`
+// or the file is not executable. Run `.sh` paths with `bash <script>` so they work either way.
+export function runGateCommand(cmd, cwd) {
+  const opts = { cwd: cwd ?? process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 };
+  const trimmed = String(cmd).trim();
+  const m = trimmed.match(/^((?:\.\/|\/)?[\w./-]+\.sh)(\s+.*)?$/);
+  if (m) {
+    const script = m[1];
+    const args = (m[2] ?? "").trim().split(/\s+/).filter(Boolean);
+    return spawnSync("bash", [script, ...args], opts);
+  }
+  if (/\.sh(\s|$)/.test(trimmed)) {
+    return spawnSync(trimmed, { ...opts, shell: "/bin/bash" });
+  }
+  return spawnSync(trimmed, { ...opts, shell: true });
 }
 
 export function gate(id, { sync = false } = {}, cwd) {
@@ -903,7 +1084,7 @@ export function gate(id, { sync = false } = {}, cwd) {
         continue;
       }
       const t0 = Date.now();
-      const r = spawnSync(cmd, { cwd: cwd ?? process.cwd(), shell: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      const r = runGateCommand(cmd, cwd);
       const secs = Math.round((Date.now() - t0) / 1000);
       const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
       log += `$ ${cmd}\n${output}\n(exit ${r.status}, ${secs}s)\n\n`;
@@ -986,6 +1167,39 @@ export function decide(id, cwd) {
     ].join("\n"),
   );
   s.decision = { rules: verdict, mode: p.mode, reasons, commit, at: now() };
+  const base = readConfig(cwd)?.pipeline?.base_branch || "main";
+  const unattended = unattendedEnabled(cwd);
+  const canAutoMerge =
+    unattended && verdict === "PASS" && !isProtectedBase(base) && p.mode !== "off";
+  if (canAutoMerge) {
+    clearHumanMessage(s);
+  } else if (p.mode !== "off") {
+    // Always emit a relayable message when a person must decide the merge — never stop silently.
+    const reasonLines = reasons.length ? reasons.map((r) => `- ${r}`).join("\n") : "- Every merge-policy rule passed; mode still asks you.";
+    setHumanMessage(
+      s,
+      {
+        kind: verdict === "ESCALATE" ? "decision" : "merge",
+        summary:
+          verdict === "ESCALATE"
+            ? `Merge of “${s.title}” needs your decision (${reasons[0] ?? "escalated"}).`
+            : `Merge ${s.pr ?? "the delivery"} for “${s.title}”?`,
+        body: [
+          `Work item \`${s.id}\` is at ship.`,
+          s.pr ? `Delivery: ${s.pr}` : "Delivery is ready; reference will appear once opened.",
+          `Base branch: \`${base}\`${isProtectedBase(base) ? " (protected — unattended mode never merges here)" : ""}.`,
+          "",
+          "Policy check:",
+          reasonLines,
+        ].join("\n"),
+        howToAnswer: s.pr
+          ? `Reply “Merge” or “Not yet”. On Merge the host records the answer and runs \`merge ${id} --human\`, then merges.`
+          : `Reply with your decision on this channel. The host records it and resumes \`/factory-resume ${id}\`.`,
+        choices: ["Merge", "Not yet"],
+      },
+      cwd,
+    );
+  }
   writeState(s, cwd);
   return { state: s, code: EXIT.ok, message: `RULES: ${verdict}${reasons.length ? ` (${reasons.join("; ")})` : ""} · mode ${p.mode}` };
 }
@@ -1040,32 +1254,48 @@ export function delivered(id, ref, cwd) {
   return { state: s, code: EXIT.ok };
 }
 
-// Authorises the merge: in auto mode on the policy and the approver, otherwise on the human's yes
+// Authorises the merge: in auto mode on the policy and the approver; in unattended mode when
+// rules PASS and the base is not protected (never main/production); otherwise on the human's yes
 // recorded after the latest decide. The harness merges and reports it with `merged`.
 export function merge(id, { human = false } = {}, cwd) {
   const s = readState(id, cwd);
   const dir = workDir(id, cwd);
   const p = readPolicy(cwd);
+  const cfg = readConfig(cwd);
+  const base = cfg?.pipeline?.base_branch || "main";
+  const unattended = unattendedEnabled(cwd);
   if (p.mode === "off") refuse("merge-policy mode is off: the human merges, and the harness records it with `merged`");
-  if (!human && p.mode !== "auto") refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
+  if (!human && unattended && isProtectedBase(base))
+    refuse(`unattended mode never merges into ${base}; ask the human, then \`merge ${id} --human\` on their yes`);
+  const unattendedMayMerge = unattended && !isProtectedBase(base);
+  if (!human && p.mode !== "auto" && !unattendedMayMerge)
+    refuse(`merge-policy mode is ${p.mode}: ask the human, then \`merge ${id} --human\` on their yes`);
   if (s.stage !== "ship") refuse(`${id} is at ${s.stage}; only a shipped item can be merged`);
   if (!s.pr) refuse(`nothing delivered yet: \`deliver ${id}\`, then the harness records \`delivered ${id} <reference>\``);
   if (!s.decision) refuse(`run \`decide ${id}\` first`);
   if (s.gate?.commit && s.decision.commit && s.decision.commit !== s.gate.commit)
     refuse(`the code changed since \`decide ${id}\`; decide again, and ask again if the human must say yes`);
+  let by = "policy";
   if (human) {
     const yes = (s.questions ?? []).some((q) => q.answer !== null && q.answeredAt > s.decision.at);
     if (!yes) refuse(`no answer from the human since the last decide; ask with \`ask ${id} …\` and record it with \`answer\``);
+    by = "human";
+  } else if (unattendedMayMerge && p.mode !== "auto") {
+    // Unattended can clear a merge into test (or any non-protected base) when rules PASS.
+    if (s.decision.rules !== "PASS") refuse("the merge policy escalated; ask the human");
+    by = "unattended";
   } else {
     if (s.decision.rules !== "PASS") refuse("the merge policy escalated; ask the human");
     const d = fs.existsSync(path.join(dir, "decision.md")) ? fs.readFileSync(path.join(dir, "decision.md"), "utf8").split("\n")[0].trim() : "";
     if (d !== "APPROVE") refuse(`decision.md starts with ${JSON.stringify(d)}, not APPROVE`);
+    by = "policy";
   }
   if (!s.gate?.synced || !gateHolds(s, cwd)) refuse(`run \`gate ${id} --sync\` again: the code changed since the last synced gate`);
-  s.mergeApproved = { by: human ? "human" : "policy", ref: s.pr, method: p.merge_method || "squash", revision: s.gate.commit, at: now() };
+  s.mergeApproved = { by, ref: s.pr, method: p.merge_method || "squash", revision: s.gate.commit, at: now(), base };
+  clearHumanMessage(s);
   s.status = "waiting-merge";
   writeState(s, cwd);
-  return { state: s, code: EXIT.ok, message: `Cleared to merge ${s.pr} (${s.mergeApproved.method}). The harness merges it, then \`merged ${id}\`.` };
+  return { state: s, code: EXIT.ok, message: `Cleared to merge ${s.pr} into ${base} (${s.mergeApproved.method}, by ${by}). The harness merges it, then \`merged ${id}\`.` };
 }
 
 export const DONE_NOTE =
@@ -1079,6 +1309,7 @@ export function merged(id, cwd) {
   s.merged = { at: now(), by: s.mergeApproved?.by ?? "human", ref: s.pr };
   s.stage = "done";
   s.status = "done";
+  clearHumanMessage(s);
   s.history.push({ at: now(), stage: "done", note: `merged ${s.pr}` });
   writeState(s, cwd);
   return { state: s, code: EXIT.ok, message: `Merged ${s.pr}. ${DONE_NOTE}` };
@@ -1108,6 +1339,7 @@ export function done(id, { pr } = {}, cwd) {
   s.stage = "done";
   s.status = "done";
   if (pr) s.pr = pr;
+  clearHumanMessage(s);
   s.history.push({ at: now(), stage: "done" });
   writeState(s, cwd);
   return { state: s, code: EXIT.ok, message: DONE_NOTE };
@@ -1118,6 +1350,7 @@ export function reject(id, reason, cwd) {
   fs.writeFileSync(path.join(workDir(id, cwd), "rejection.md"), `# Rejected: ${s.title}\n\n${reason}\n`);
   s.status = "rejected";
   s.rejection = reason;
+  clearHumanMessage(s);
   s.history.push({ at: now(), stage: s.stage, note: "rejected" });
   writeState(s, cwd);
   return { state: s, code: EXIT.ok };
@@ -1127,6 +1360,7 @@ export function fail(id, reason, cwd) {
   const s = readState(id, cwd);
   s.status = "failed";
   s.failure = reason;
+  clearHumanMessage(s);
   writeState(s, cwd);
   return { state: s, code: EXIT.failed };
 }
@@ -1140,14 +1374,25 @@ export function listItems(cwd) {
     .map((d) => readState(d, cwd));
 }
 
-export function waitingOn(s) {
+export function waitingOn(s, cwd) {
   if (s.status === "waiting-approval") return "your approval of the spec and estimate";
   if (s.status === "budget-stop") return "a raised budget";
   const open = (s.questions ?? []).filter((q) => q.answer === null);
   if (open.length) return `answers to ${open.map((q) => q.id).join(", ")}`;
   if (s.status === "waiting-delivery") return "delivery of the change";
   if (s.status === "waiting-merge") return `the merge of ${s.pr}`;
-  if (s.stage === "ship" && s.status !== "done" && s.decision && (s.decision.rules !== "PASS" || s.decision.mode !== "auto")) return "your merge";
+  if (s.stage === "ship" && s.status !== "done" && s.decision) {
+    if (s.decision.rules === "PASS" && s.decision.mode === "auto") return null;
+    // Unattended may clear a PASS merge into a non-protected base without asking.
+    if (
+      s.decision.rules === "PASS" &&
+      cwd &&
+      unattendedEnabled(cwd) &&
+      !isProtectedBase(readConfig(cwd)?.pipeline?.base_branch || "main")
+    )
+      return null;
+    return "your merge";
+  }
   return null;
 }
 
@@ -1167,9 +1412,10 @@ export function handoff(id, cwd) {
     needs = "delivery";
     const f = path.join(workDir(id, cwd), "delivery.json");
     delivery = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null;
-  } else if (s.status === "waiting-merge") (needs = "merge"), (next = null);
+  }   else if (s.status === "waiting-merge") (needs = "merge"), (next = null);
   // Delivered and waiting on the human, with nothing asked: watch the delivery, don't resume.
-  else if (waitingOn(s) === "your merge") (needs = "review"), (next = null);
+  else if (waitingOn(s, cwd) === "your merge") (needs = "review"), (next = null);
+  const t = timing(s);
   return {
     id,
     title: s.title,
@@ -1182,8 +1428,18 @@ export function handoff(id, cwd) {
     pr: s.pr ?? null,
     delivery,
     merge: s.status === "waiting-merge" ? s.mergeApproved : null,
-    waitingOn: waitingOn(s),
+    // Relayable message for the human. When present and needs is approval/answers/budget/review,
+    // the host delivers it (Grok Bot app, ticket comment, chat) and waits — never stop silently.
+    message: s.message ?? null,
+    waitingOn: waitingOn(s, cwd),
     next,
+    timing: {
+      totalElapsed: formatElapsed(t.totalMs),
+      totalMs: t.totalMs,
+      tokens: t.tokens,
+      tokensStatus: t.tokensStatus,
+      stages: t.stages.map((x) => ({ stage: x.stage, elapsed: formatElapsed(x.elapsedMs), elapsedMs: x.elapsedMs })),
+    },
   };
 }
 
@@ -1192,21 +1448,25 @@ export function handoff(id, cwd) {
 export function wip(cwd) {
   const limit = Number(readConfig(cwd)?.pipeline?.wip_limit ?? 2);
   const waiting = listItems(cwd)
-    .filter((s) => !["done", "rejected", "failed", "waiting-delivery", "waiting-merge"].includes(s.status) && waitingOn(s))
-    .map((s) => ({ id: s.id, title: s.title, waitingOn: waitingOn(s) }));
+    .filter((s) => !["done", "rejected", "failed", "waiting-delivery", "waiting-merge"].includes(s.status) && waitingOn(s, cwd))
+    .map((s) => ({ id: s.id, title: s.title, waitingOn: waitingOn(s, cwd) }));
   return { limit, waiting, full: limit > 0 && waiting.length >= limit };
 }
 
-export function formatStatus(s, { brief = false } = {}) {
+export function formatStatus(s, { brief = false, cwd } = {}) {
   const b = s.budget;
-  const wait = waitingOn(s);
-  if (brief) return `${s.id} · ${s.stage} · ${s.status}${wait ? ` · waiting on ${wait}` : ""} · $${b.spentUsd}/$${b.estimateUsd}`;
+  const wait = waitingOn(s, cwd);
+  const t = timing(s);
+  const tokensLine = t.tokensStatus === "recorded" ? `${t.tokens} tokens` : "tokens unavailable";
+  if (brief)
+    return `${s.id} · ${s.stage} · ${s.status}${wait ? ` · waiting on ${wait}` : ""} · $${b.spentUsd}/$${b.estimateUsd} · ${formatElapsed(t.totalMs)} · ${tokensLine}`;
   return [
     `${s.id} · ${s.title}`,
-    `  stage ${s.stage} · ${s.status} · tier ${s.tier}${s.approved ? " · approved" : ""}${s.round ? ` · round ${s.round}` : ""}`,
-    `  budget $${b.spentUsd} of $${b.estimateUsd} · ${b.minutes} min`,
+    `  stage ${s.stage} · ${s.status} · tier ${s.tier}${s.approved ? ` · approved${s.approvedBy ? ` (${s.approvedBy})` : ""}` : ""}${s.round ? ` · round ${s.round}` : ""}`,
+    `  budget $${b.spentUsd} of $${b.estimateUsd} · ${b.minutes} min · elapsed ${formatElapsed(t.totalMs)} · ${tokensLine}`,
     ...(s.gate ? [`  gate ${s.gate.result}${s.gate.synced ? " (synced)" : ""}${s.gate.failedAt ? ` at ${s.gate.failedAt}` : ""}`] : []),
     ...(wait ? [`  waiting on ${wait}`] : []),
+    ...(s.message ? [`  message for ${s.message.to}: ${s.message.summary}`] : []),
     ...(s.pr ? [`  PR ${s.pr}`] : []),
   ].join("\n");
 }
@@ -1236,7 +1496,7 @@ export function writeBoard(cwd) {
       stage: s.stage,
       status: s.status,
       round: s.round ?? 0,
-      waitingOn: waitingOn(s),
+      waitingOn: waitingOn(s, cwd),
       budget: s.budget,
       gate: s.gate ? { result: s.gate.result, synced: s.gate.synced, failedAt: s.gate.failedAt, round: s.gate.round } : null,
       review: "CRITICAL" in review ? { critical: Number(review.CRITICAL), high: Number(review.HIGH) } : null,
@@ -1422,22 +1682,36 @@ function checkPython() {
   return { status: "missing", message: "Python 3.10+ not installed (needed for semgrep)" };
 }
 
+function dockerInfo() {
+  const direct = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10000 });
+  if (direct.status === 0) return { ok: true, via: "docker" };
+  // Shared Linux hosts often expose Docker only through passwordless sudo.
+  const viaSudo = spawnSync("sudo", ["-n", "docker", "info"], { encoding: "utf8", timeout: 10000 });
+  if (viaSudo.status === 0) return { ok: true, via: "sudo" };
+  return { ok: false, via: null };
+}
+
 function checkDocker(cwd) {
   const hasDockerfile = fs.existsSync(path.join(cwd, "Dockerfile"));
   const hasCompose = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"].some((f) => fs.existsSync(path.join(cwd, f)));
   const needed = hasDockerfile || hasCompose;
-  
-  const version = getVersion("docker", ["--version"], (s) => s.match(/Docker version ([\d.]+)/)?.[1]);
+
+  const version =
+    getVersion("docker", ["--version"], (s) => s.match(/Docker version ([\d.]+)/)?.[1]) ||
+    getVersion("sudo", ["-n", "docker", "--version"], (s) => s.match(/Docker version ([\d.]+)/)?.[1]);
   if (!version) {
     if (needed) return { status: "missing", message: "Docker is not installed (required: this repo has Dockerfile or compose)" };
     return { status: "not-needed", message: "Docker is not installed (not needed: no Dockerfile or compose)" };
   }
-  const info = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10000 });
-  if (info.status !== 0) {
+  const info = dockerInfo();
+  if (!info.ok) {
     if (needed) return { status: "not-running", version, message: `Docker ${version} is installed but not running (required for this repo)` };
     return { status: "not-running", version, message: `Docker ${version} is installed but not running` };
   }
-  return { status: "ok", version, message: `Docker ${version} (running)` };
+  if (info.via === "sudo") {
+    return { status: "ok", version, via: "sudo", message: `Docker ${version} (available via sudo -n docker)` };
+  }
+  return { status: "ok", version, via: "docker", message: `Docker ${version} (running)` };
 }
 
 function checkTrivy(cwd) {
@@ -1556,7 +1830,7 @@ async function main(argv) {
   const { flags, rest } = parseFlags(args);
   const out = (r) => {
     if (flags.json) console.log(JSON.stringify(r.state ?? r, null, 2));
-    else if (r.state) console.log(formatStatus(r.state, { brief: true }));
+    else if (r.state) console.log(formatStatus(r.state, { brief: true, cwd: process.cwd() }));
     if (r.message) console.error(r.message);
     return r.code ?? 0;
   };
@@ -1572,10 +1846,12 @@ async function main(argv) {
       return out(setStage(rest[0], rest[1], { note: flags.note }));
     case "status": {
       const items = rest[0] ? [readState(rest[0])] : listItems().filter((s) => !["done", "rejected"].includes(s.status));
-      if (flags.json) console.log(JSON.stringify(items, null, 2));
+      if (flags.json) console.log(JSON.stringify(items.map((s) => ({ ...s, timing: timing(s) })), null, 2));
       else
         console.log(
-          items.length ? items.map((s) => formatStatus(s, { brief: !!flags.brief })).join(flags.brief ? "\n" : "\n\n") : "No open work items.",
+          items.length
+            ? items.map((s) => formatStatus(s, { brief: !!flags.brief, cwd: process.cwd() })).join(flags.brief ? "\n" : "\n\n")
+            : "No open work items.",
         );
       return 0;
     }
@@ -1596,7 +1872,7 @@ async function main(argv) {
     case "approve":
       return out(approve(rest[0]));
     case "spend":
-      return out(spend(rest[0], rest[1], { minutes: flags.minutes ?? 0 }));
+      return out(spend(rest[0], rest[1], { minutes: flags.minutes ?? 0, tokens: flags.tokens }));
     case "raise":
       return out(raise(rest[0], rest[1], rest.slice(2).join(" ")));
     case "gate":

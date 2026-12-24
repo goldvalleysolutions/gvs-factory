@@ -29,13 +29,17 @@ Fill the spec's `## Summary` (3 to 5 bullets: what, why, how, estimate). Draft `
 
 ## Approval
 
-Run `stage <id> build`. The engine returns exit 20 unless the item is already approved. Show the human:
+Run `stage <id> build`. The engine returns exit 20 unless the item is already approved. When it does, `handoff` includes a relayable `message` for the human — deliver it; never stop silently.
+
+Show the human (or put in the message body):
 
 - a three-line summary (what, why, how);
 - the acceptance criteria;
 - the estimate and cap;
 - the link to the full spec.
 
-Tier 0 with `auto_approve_tier0: true` in config may approve itself; say so in the spec.
+Auto-approval without asking:
+- `pipeline.unattended: true` — the engine approves and continues (`approvedBy: unattended`).
+- Tier 0 with `auto_approve_tier0: true` — the engine approves (`approvedBy: tier0-auto`); say so in the spec.
 
-**Done when** the engine has moved the item to build (after `approve`).
+**Done when** the engine has moved the item to build (after `approve` or an auto-approval).

@@ -4,8 +4,10 @@
 
 - 
 
-| Stage | Result | Minutes | Spend | Notes |
-| --- | --- | --- | --- | --- |
+| Stage | Result | Elapsed | Minutes | Spend | Tokens | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+
+<!-- Elapsed comes from status/handoff timing (wall-clock from event timestamps). Tokens only when the host reported them via spend --tokens; otherwise write "unavailable". -->
 
 ## Checks at hand-off
 

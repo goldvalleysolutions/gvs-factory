@@ -49,6 +49,7 @@ pipeline:
   branch_prefix: factory/
   pr: true            # hand the change over for delivery at the end (the harness opens the PR); false keeps the branch local
   auto_approve_tier0: false   # true lets tier-0 items approve their own one-paragraph spec
+  unattended: false   # true: auto-approve specs and auto-merge into base_branch when rules PASS; never merges main/production; still stops with a message for real decisions
   test_planner_min_tier: 2    # below this tier the spec author writes the test plan (saves a subagent)
   wip_limit: 2        # /factory-run starts no new ticket while this many items wait on you (0: no limit)
   protected_paths:    # the gate fails a branch that changes these; change them on the base branch with /factory-update
@@ -97,5 +98,6 @@ environments:         # used by /factory-ship and post-deploy /factory-test
     health: ""        # URL that returns 200 when up
 
 messaging:
-  # Decided by the host. The factory writes its state and questions.md; the host relays them (HARNESS.md).
+  # Decided by the host. The factory writes a relayable message into state and handoff; the host delivers it (HARNESS.md).
   host: auto          # auto | claude-code | grok-build | grokbot | cursor
+  owner: Mike         # who human-needed messages are addressed to (Grok Bot app, ticket, chat)
