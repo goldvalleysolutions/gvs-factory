@@ -93,15 +93,14 @@ The gate **rejects** unknown keys with non-empty commands (a command under an un
 **A required check that did not run is not acceptance.** The gate handles missing tools as follows:
 - A configured command exits non-zero (including "command not found" for missing binaries): **FAIL**
 - Docker is unavailable when the repo has Dockerfiles or compose: **FAIL** (shows `MISSING`)
-- Gitleaks or Semgrep is not installed:
-  - In reduced mode (`--reduced` or `VERIFY_REDUCED=1`): **INCOMPLETE** (not PASS, work can continue but cannot merge)
-  - Otherwise: **FAIL** (shows `MISSING`)
+- Gitleaks or Semgrep is not installed: **INCOMPLETE** (not PASS, work can continue but cannot merge)
+- Node.js missing: checks that need Node are marked "not checked", result is **INCOMPLETE**
+- Not a git repo: version-control checks are marked "not checked" (use `FACTORY_REVISION_CMD`)
 
 **Exit codes:**
 - 0 = PASS (all checks passed)
 - 1 = FAIL (a check failed)
-- 3 = INCOMPLETE (missing scanner in reduced mode; not acceptable for merge)
-- 2 = error (not a git repo, Node missing, etc.)
+- 3 = INCOMPLETE (missing dependency; not acceptable for merge)
 
 `--allow-missing` is local debug only. It is not merge acceptance. A skipped check, a silent skip, or reporting a missing tool as a pass is not acceptance. INCOMPLETE is distinct from PASS: a merge decision must not treat INCOMPLETE as passing.
 

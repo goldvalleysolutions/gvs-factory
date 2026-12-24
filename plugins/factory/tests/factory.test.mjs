@@ -802,7 +802,25 @@ test("doctor formatDoctor produces readable output", () => {
   assert.match(output, /✓ node/, "shows checkmark for ok");
   assert.match(output, /✗ gitleaks/, "shows X for missing");
   assert.match(output, /Install:/, "shows install guidance");
+  assert.match(output, /Reduced mode/, "describes reduced mode");
   assert.match(output, /Do not use Homebrew/, "warns about Homebrew");
+});
+
+test("doctor marks git as optional", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const gitCheck = result.checks.find((c) => c.name === "git");
+  assert.equal(gitCheck.required, false, "git should be optional");
+});
+
+test("doctor marks python as optional (for semgrep)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const pythonCheck = result.checks.find((c) => c.name === "python");
+  assert.equal(pythonCheck.required, false, "python should be optional");
+  assert.match(pythonCheck.message, /semgrep/, "python message mentions semgrep");
 });
 
 test("node-check.sh detects node availability", () => {
@@ -848,25 +866,31 @@ test("verify-local.sh exits with correct codes", () => {
   assert.match(content, /echo "Overall: FAIL"[\s\S]*exit 1/, "exit 1 is for FAIL");
   assert.match(content, /echo "Overall: INCOMPLETE[\s\S]*exit 3/, "exit 3 is for INCOMPLETE");
   assert.match(content, /INCOMPLETE=0/, "INCOMPLETE tracking variable exists");
-  assert.match(content, /REDUCED_MODE/, "REDUCED_MODE flag exists");
 });
 
-test("verify-local.sh includes node check", () => {
+test("verify-local.sh handles missing Node gracefully", () => {
   const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
   const content = fs.readFileSync(script, "utf8");
   assert.match(content, /check_node/, "script has node check function");
-  assert.match(content, /Node\.js 20/, "script mentions Node 20 requirement");
-  assert.match(content, /factory doctor/, "script suggests factory doctor");
+  assert.match(content, /NODE_OK/, "script tracks Node availability");
+  assert.match(content, /not_checked.*\$NODE_MSG/, "missing Node marks checks as not checked via NODE_MSG");
 });
 
-test("verify-local.sh supports reduced mode for missing scanners", () => {
+test("verify-local.sh handles non-git repos gracefully", () => {
   const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
   const content = fs.readFileSync(script, "utf8");
-  assert.match(content, /REDUCED_MODE/, "script has REDUCED_MODE variable");
-  assert.match(content, /--reduced/, "script accepts --reduced flag");
-  assert.match(content, /VERIFY_REDUCED/, "script reads VERIFY_REDUCED env var");
-  assert.match(content, /INCOMPLETE.*MISSING.*gitleaks/, "gitleaks missing in reduced mode is INCOMPLETE");
-  assert.match(content, /INCOMPLETE.*MISSING.*semgrep/, "semgrep missing in reduced mode is INCOMPLETE");
+  assert.match(content, /HAS_GIT/, "script tracks git availability");
+  assert.match(content, /not checked.*no git/, "missing git marks checks as not checked");
+  assert.doesNotMatch(content, /exit 2.*not a git/, "script does not exit 2 for non-git repos");
+});
+
+test("verify-local.sh marks missing scanners as INCOMPLETE by default", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /INCOMPLETE.*MISSING.*gitleaks/, "gitleaks missing is INCOMPLETE");
+  assert.match(content, /INCOMPLETE.*MISSING.*semgrep/, "semgrep missing is INCOMPLETE");
+  // No REDUCED_MODE check - INCOMPLETE is now the default
+  assert.doesNotMatch(content, /REDUCED_MODE/, "no opt-in reduced mode flag");
 });
 
 test("hooks.json uses shell wrappers", () => {

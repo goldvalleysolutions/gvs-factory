@@ -17,8 +17,9 @@ You approve the spec once and answer the merge question. Everything in between r
 
 - **Node.js 20 or later.** The factory engine requires Node 20+. Without it, the factory cannot run.
   - Install from [nodejs.org](https://nodejs.org/) or via [nvm](https://github.com/nvm-sh/nvm).
-- **git.** The project must be a git repository with an `origin` remote.
-  - Install from [git-scm.com](https://git-scm.com/downloads).
+
+### For complete verification (strongly recommended)
+
 - **gitleaks and Semgrep.** Security scanners for secret and code scanning.
   - Without them, verification is **INCOMPLETE** (not PASS, not acceptable for merge).
   - gitleaks: download from [github.com/gitleaks/gitleaks/releases](https://github.com/gitleaks/gitleaks/releases) to `~/.local/bin`.
@@ -26,6 +27,8 @@ You approve the spec once and answer the merge question. Everything in between r
 
 ### Optional
 
+- **git.** The default version control. Use `FACTORY_REVISION_CMD` for non-git repos.
+  - Install from [git-scm.com](https://git-scm.com/downloads).
 - **gh CLI.** Opens GitHub PRs and reads GitHub Issues.
   - Install from [cli.github.com](https://cli.github.com/), then run `gh auth login`.
 - **Docker and Trivy.** Required only when the repo has a Dockerfile or compose file.
@@ -41,15 +44,16 @@ Run `factory doctor` to check all dependencies and see what's missing or misconf
 node <plugin-root>/scripts/factory.mjs doctor
 ```
 
-It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs).
+It reports each dependency as present, missing, or too old, and shows how to install each without Homebrew (which has permission issues on multi-account Macs). The doctor runs automatically at the start of each factory run.
 
 ### Reduced mode
 
 When a dependency is missing, the factory keeps going where it can:
 - **Guard hook:** lets commands through with a warning that the guard is not protecting the session.
-- **Telemetry hook:** skips silently (harmless).
+- **Telemetry hook:** prints what was skipped (once per session) and continues.
 - **Engine:** without Node 20+ it cannot run at all; stops with a clear message and install guidance.
 - **Scanners:** if gitleaks or Semgrep is missing, verification is **INCOMPLETE** (not PASS, not FAIL). Work can continue, but a merge decision must not treat INCOMPLETE as passing.
+- **Version control:** without git, version-control checks are marked "not checked" instead of failing. Use `FACTORY_REVISION_CMD` to provide revision ids.
 
 ## 1. Install the plugin (once per machine)
 
