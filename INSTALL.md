@@ -17,11 +17,22 @@ You are installing a software factory into the user's project. Install the plugi
 
 Stop and tell the user if any of these fail:
 
-- The project is a git repo with an `origin`.
-- `git` and Node 20 or later are installed (`node --version`).
+- Node 20 or later is installed (`node --version`). Node 20+ is required; without it the factory cannot run.
 - The project has no `.factory/` folder yet. If it has one, run `/factory-update` instead of installing.
 
-Note, without stopping: whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake), and whether gitleaks and Semgrep are installed (security scanners are required; a missing or failing scanner is a gate FAIL, not a skip). Docker is required when the repo has a Dockerfile or compose stack; without it those checks are MISSING (gate FAIL).
+Note, without stopping:
+- Whether git is available. Git is optional (use `FACTORY_REVISION_CMD` for non-git repos), but most projects use it.
+- Whether `gh` is signed in (needed for GitHub PRs and GitHub Issues intake).
+- Whether gitleaks and Semgrep are installed. Security scanners are strongly recommended; without them verification is **INCOMPLETE** (not PASS, work can continue but cannot merge). Install gitleaks from [github.com/gitleaks/gitleaks/releases](https://github.com/gitleaks/gitleaks/releases) to `~/.local/bin`. Install Semgrep with `pip install semgrep` (requires Python 3.10+).
+- Docker is required when the repo has a Dockerfile or compose stack; without it those checks are MISSING (a gate failure).
+
+Run `factory doctor` to check all dependencies (Node 20+ required):
+
+```bash
+sh <plugin-root>/scripts/factory-wrapper.sh doctor
+```
+
+It shows what's missing and how to install each without Homebrew (which has permission issues on multi-account Macs). On shared Linux hosts where Docker only works through `sudo -n docker`, doctor reports Docker as available via sudo. The doctor runs automatically at the start of each factory run.
 
 ## 1. Install the plugin
 
@@ -29,8 +40,15 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
 
 - **Claude Code:** `/plugin marketplace add goldvalleysolutions/gvs-factory`, then `/plugin install factory@gvs-factory`.
 - **Cursor:** the plugin ships a `.cursor-plugin/plugin.json`. Install it from the repo through Cursor's plugin support where available.
-- **Grok Build / Agents Window:** has built-in plugin support. Import the repo `github.com/goldvalleysolutions/gvs-factory` via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks, and agents load automatically.
-- **Grok Build / Terminal UI, GrokBot, or any host without built-in plugin import:** clone the repo to `~/.gvs-factory` (outside the project), symlink the skills directory so the host finds them, configure the hooks, and add the section in step 3 to the project's `AGENTS.md`:
+- **Grok Build / command-line plugin install:** point directly at the `plugins/factory` subdirectory, not the repository root:
+  ```bash
+  grok plugin install <repo-path>/plugins/factory --trust
+  # or, for a remote repository:
+  grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory --trust
+  ```
+  Installing from the repository root fails because there is no `plugin.json` at that level. Using `grok plugin marketplace add <local-repo>` on a clone may register the wrong marketplace name (e.g. `src` instead of `gvs-factory`), so prefer the direct path. The plugin's 21 skills, 5 agents and guard hook load automatically.
+- **Grok Build / Agents Window:** has built-in plugin support. Import the repo `github.com/goldvalleysolutions/gvs-factory` via Customize → Plugins, or install it from the team marketplace if published there. The plugin's skills, hooks and agents load automatically.
+- **Grok Build / Terminal UI, GrokBot, or any host without built-in plugin import:** clone the repo to `~/.gvs-factory` (outside the project), symlink the skills directory so the host finds them, and configure the hooks. Add the section in step 3 to the project's `AGENTS.md`:
   ```bash
   git clone git@github.com:goldvalleysolutions/gvs-factory.git ~/.gvs-factory
   mkdir -p ~/.grok/skills ~/.grok/hooks
@@ -47,6 +65,7 @@ Use the host's plugin system where it has one, else keep a copy outside the proj
   }
   EOF
   ```
+  **Note:** The clone install loads the 21 skills and the guard hook, but not the 5 factory agents (approver, reviewer, steward, test-planner, tester). A clone install still works: the harness dispatches agents into fresh sessions, or when it cannot start an agent, it reads the agent file's body and starts a new session with it (see `HARNESS.md`). If your host supports loading agents from a directory, symlink `~/.gvs-factory/plugins/factory/agents` as well.
 
 The plugin root is the `plugins/factory/` folder of the installed copy.
 

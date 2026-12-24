@@ -16,8 +16,9 @@ When the factory runs inside an agent session, that session is the harness: it d
 | Runs the checks (the gate) and records which revision they passed on | Provides the workspace, its version control, and a revision id for the current code |
 | Produces the delivery: title, description, evidence, and the revision that passed | Delivers it with whatever the harness has (a GitHub, Bitbucket or GitLab PR, a patch), and reports back its reference and later its state |
 | Asks the human precise questions with choices, and waits | Carries questions to the human and answers back, on the request's own channel |
-| Never merges on its own, unless the project's merge policy is `auto` and every rule passes | Merges when the human says so, or under the policy |
-| Records the cost and time you report | Measures the cost and time of every run and reports them |
+| Writes a relayable **message** into state whenever it needs a person (never stops silently) | Delivers that message (Grok Bot app, ticket comment, chat) and brings the answer back |
+| Never merges on its own, unless the project's merge policy is `auto` and every rule passes, or `pipeline.unattended` is on with a non-protected base and rules PASS | Merges when the human says so, or under the policy / unattended clearance |
+| Records the cost, wall-clock time and token usage you report | Measures cost, time and tokens of every run and reports them (`spend … --tokens N`); tokens stay "unavailable" until reported |
 | States its safety rules (never force-push, never push to the base branch, never merge around the policy) | Enforces them on every command, holds credentials, enforces run timeouts, and stops processes it started |
 
 ## Starting the factory
@@ -44,21 +45,46 @@ node <plugin-root>/scripts/factory.mjs handoff <id> --json
   "needs": "answers",
   "questions": [{ "id": "Q1", "question": "Which list?", "choices": ["A", "B"] }],
   "pr": null, "delivery": null, "merge": null,
-  "waitingOn": "answers to Q1", "next": "/factory-resume chat-edit-claim" }
+  "message": {
+    "to": "Mike", "kind": "answers",
+    "workItem": { "id": "chat-edit-claim", "title": "Edit claim", "stage": "spec", "status": "waiting" },
+    "summary": "Which list?",
+    "body": "Work item `chat-edit-claim` needs your answer to Q1.",
+    "howToAnswer": "Reply on this channel…",
+    "choices": ["A", "B"], "createdAt": "…"
+  },
+  "waitingOn": "answers to Q1", "next": "/factory-resume chat-edit-claim",
+  "timing": { "totalElapsed": "12m", "tokensStatus": "unavailable" } }
 ```
 
 | `needs` | What you do |
 | --- | --- |
-| `answers` | Put each question to the human with its choices, plus a free answer. Record each reply with `answer <id> <qid> <text>`, then send `next`. |
-| `approval` | Show the spec's summary, acceptance criteria and estimate. On a yes, send `next` (`/factory-approve <id>`). |
-| `delivery` | Deliver the change described in `delivery` with what you have: push `branch` and open a PR into `base` titled `title`, with the `description` file as its body and the `evidence` files attached (or your code host's equivalent). Record it with `delivered <id> <reference>`, then send `next`. |
-| `review` | The delivery waits on the human, and nothing is asked. Watch it: when they merge it, report `merged <id>`; when they tell the factory to merge, record it with `answer` and send `/factory-resume <id>`; when they close it, `reject <id> <reason>`. |
+| `answers` | Deliver `message` (or each question with its choices) to the human. Record each reply with `answer <id> <qid> <text>`, then send `next`. |
+| `approval` | Deliver `message`. Show the spec's summary, acceptance criteria and estimate. On a yes, send `next` (`/factory-approve <id>`). |
+| `delivery` | Deliver the change described in `delivery` with what you have: push `branch` and open a PR into `base` titled `title`, with the `description` file as its body and the `evidence` files attached (or your code host's equivalent). Record it with `delivered <id> <reference> --base <pr-base>` (the branch the PR actually targets), then send `next`. |
+| `review` | Deliver `message` — the delivery waits on the human. Watch it: when they merge it, report `merged <id>`; when they tell the factory to merge, record it with `answer` and send `/factory-resume <id>`; when they close it, `reject <id> <reason>`. |
 | `merge` | The factory has cleared the merge: `merge` gives the reference, method and revision. Merge exactly that, then report `merged <id>`. If the merge fails (a conflict, a check), send `/factory-resume <id>` with the reason. |
-| `budget` | Tell the human. Continue only with a raised estimate, recorded through `/factory-resume <id>`. |
+| `budget` | Deliver `message`. Continue only with a raised estimate, recorded through `/factory-resume <id>`. |
 | `nothing` with `next` set | The factory can go on by itself: send `next`. |
 | `nothing` with `next` null | The item is done, rejected or failed. Tell the requester; `status <id>` has the detail. |
 
 **Don't guess from the agent's final message.** A chat summary can sound finished when the item isn't, or ask about things the factory doesn't need. The handoff is the only signal to act on.
+
+## Human messages
+
+Whenever the factory needs a person, the engine writes a structured message into the work item (`status.json` → `message`, and `message.md`) and includes it on `handoff`. The engine never sends chat, email or Grok Bot traffic itself — the host relays.
+
+| Field | Meaning |
+| --- | --- |
+| `to` | Who it is for (`messaging.owner` in config, default Mike) |
+| `kind` | `approval` · `answers` · `budget` · `merge` · `decision` |
+| `workItem` | id, title, stage, status |
+| `summary` | One-line subject for a notification |
+| `body` | What is needed and why |
+| `howToAnswer` | How to reply (channel reply, `/factory-approve`, choices) |
+| `choices` | Optional concrete options |
+
+**Hosts (including Grok Bot):** when `handoff.message` is present and `needs` is `approval`, `answers`, `budget` or `review`, deliver that message to `message.to` on the request's channel (or the Grok Bot app), then wait. Do not end the run silently. After the person answers, record it and send `next`.
 
 ## Bringing answers and results back
 
@@ -66,8 +92,8 @@ node <plugin-root>/scripts/factory.mjs handoff <id> --json
   - Add `--grant-round` only when the human chose another build round. That grants exactly one round.
   - The factory builds the option the human chose and nothing more.
 - **Approval:** `/factory-approve <id>`, or `approve <id>` followed by `/factory-resume <id>`.
-- **Cost and time:** after each run, report what you measured with `spend <id> <usd> --minutes <n>`. Budget stops are only as good as these figures. Without them, the agent records its own estimates, which ran about 25% low in our evaluations.
-- **Delivery:** `needs: delivery` comes with the delivery itself (title, revision, branch, base, the description file, evidence files). Deliver it with what you have, then record its reference with `delivered <id> <reference>`.
+- **Cost, time and tokens:** after each run, report what you measured with `spend <id> <usd> --minutes <n> [--tokens <n>]`. Budget stops are only as good as these figures. Without spend reports, the agent records its own estimates, which ran about 25% low in our evaluations. Token counts appear in status and handoff only when you pass `--tokens`; otherwise they stay `unavailable` — never invent them. Wall-clock per stage is derived from the item's event timestamps.
+- **Delivery:** `needs: delivery` comes with the delivery itself (title, revision, branch, base, the description file, evidence files). Deliver it with what you have, then record its reference and the PR's real base with `delivered <id> <reference> --base <pr-base>`. Unattended merge refuses, and writes a human message, when that base is missing, protected, the repository default branch, the default branch cannot be confirmed, or the recorded base differs from `pipeline.base_branch`.
 - **Merging:** `needs: merge` means the factory has cleared the merge (`merge` in the handoff names the reference and method). Merge it, then report `merged <id>`. When the human merges on their own, report that the same way. If the factory won't merge it (policy off, or left with the human), the item ends with `done <id>`.
 - **A delegate answering for the human** (a PO bot, a teammate): the answers count only if the human named that delegate. Mark them as the delegate's, so the record shows who decided.
 
@@ -124,12 +150,17 @@ Where you can't choose a model per agent, run everything on your default and say
 
 ## Unattended runs
 
-- When nobody is there, the factory takes the most reasonable reading of anything minor, records it as an assumption in the spec, and carries on. It stops only for:
-  - spec approval;
-  - a budget stop;
-  - a merge the policy won't make (the delivery then waits as `review`);
-  - the round limit;
-  - a decision that can't be undone.
+Set `pipeline.unattended: true` in `.factory/config.yaml` when a run should continue without a person for the safe cases. Default remains `false` (attended): every spec approval and every advise-mode merge still asks.
+
+With unattended on:
+- The factory **auto-approves** the spec (recorded as `approvedBy: unattended`) and continues into build.
+- At ship, when merge-policy rules **PASS**, the recorded pull-request base matches `pipeline.base_branch`, the repository default branch can be confirmed, and that base is **not** protected (`main` / `master` / `production` / `prod`, including `refs/heads/…` and `origin/…` forms, and the repository default branch), it clears the merge itself (`mergeApproved.by: unattended`). The harness merges into that base (typically `test`), then `merged <id>`.
+- It still **stops and writes a message** for: budget stops, round limits, merge-policy escalations, merges into a protected or default base, a default branch that cannot be confirmed, a PR whose real base differs from config, product decisions, and anything else that needs a person. That stop always exposes `handoff.message` for the host to deliver — never a silent wait.
+- **Never** merges into `main` / `master` / `production` / `prod` or the repository default branch, and never publishes production. Those stay a human decision even with unattended on. If `origin/HEAD` is missing, the engine asks origin (`ls-remote --symref` / `remote show`); if the default still cannot be confirmed, unattended merge is refused.
+
+Without unattended (default), behaviour is unchanged: tier-0 may self-approve only when `auto_approve_tier0` is true; advise mode asks before every merge; auto mode merges only when policy and the approver both pass.
+
+- When nobody is there and unattended is off, the factory still takes the most reasonable reading of anything minor, records it as an assumption in the spec, and carries on. It stops (with a message) for spec approval, budget, merges the policy won't make, the round limit, and decisions that can't be undone.
 - **Don't pile up work for the human.** Before starting another ticket, run `wip`. Exit 10 means `pipeline.wip_limit` items already wait on the human: start nothing new until one moves.
 - **Waking the factory is your job.** Poll the channel, or subscribe to its events. When the human replies, record the answer and send the handoff's `next`. Without that, a question posted to a ticket waits until someone comes back.
 

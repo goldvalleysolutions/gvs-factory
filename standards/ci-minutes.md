@@ -36,6 +36,8 @@ The factory knows no project names. Each project sets these in its `AGENTS.md` o
 
 `VERIFY_COMPOSE_TEST` and `VERIFY_E2E_CMD` get `COMPOSE_PROJECT_NAME` and `COMPOSE_FILE` in their environment, so plain `docker compose ...` calls inside them hit the script's stack. A repo can commit these settings in `.verify-local.env` (`KEY=VALUE` lines; only `VERIFY_*` and `SEMGREP_CONFIG` are read, the file is never sourced, and the environment wins).
 
+Before `compose up`, `verify-local.sh` checks for conflicts with a running demo: a fixed `container_name` already present, or a published host port already in use. On conflict it fails with a message that names the clash and leaves the running containers alone.
+
 `scripts/verify-local.sh` runs these and prints the block below. Paste it into the pull request description. For work done through the factory, list the same checks as the gate's `commands` in `.factory/config.yaml`: the gate runs them on the exact commit, and its report is the block.
 
 ### Block format
@@ -90,12 +92,19 @@ When using the software factory (`.factory/config.yaml`), the gate runs exactly 
 
 The gate **rejects** unknown keys with non-empty commands (a command under an unknown key would be silently skipped). Empty unknown keys like `coverage: ""` from old templates are allowed—they run nothing. Any extra checks (semgrep, smoke, shellcheck, mcp_e2e, compose_config, core_lint) must be folded into one of these—typically `build` for a smoke check, `lint` for static analysis, or `e2e` for integration testing.
 
-**A required check that did not run is a failure.** The gate fails if:
-- A configured command exits non-zero (including "command not found" for missing binaries)
-- Docker is unavailable when the repo has Dockerfiles or compose (shows `MISSING`)
-- Gitleaks or Semgrep is not installed (shows `MISSING`)
+**A required check that did not run is not acceptance.** The gate handles missing tools as follows:
+- A configured command exits non-zero (including "command not found" for missing binaries): **FAIL**
+- Docker is unavailable when the repo has Dockerfiles or compose: **FAIL** (shows `MISSING`)
+- Gitleaks or Semgrep is not installed: **INCOMPLETE** (not PASS, work can continue but cannot merge)
+- Node.js missing: checks that need Node are marked "not checked", result is **INCOMPLETE**
+- Not a git repo: version-control checks are marked "not checked" (use `FACTORY_REVISION_CMD`)
 
-`--allow-missing` is local debug only. It is not merge acceptance. A skipped check, a silent skip, or reporting a missing tool as a pass is not acceptance.
+**Exit codes:**
+- 0 = PASS (all checks passed)
+- 1 = FAIL (a check failed)
+- 3 = INCOMPLETE (missing dependency; not acceptable for merge)
+
+`--allow-missing` is local debug only. It is not merge acceptance. A skipped check, a silent skip, or reporting a missing tool as a pass is not acceptance. INCOMPLETE is distinct from PASS: a merge decision must not treat INCOMPLETE as passing.
 
 ## 2. Merge rule
 

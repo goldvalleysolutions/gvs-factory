@@ -78,7 +78,7 @@ Fill `config.yaml` `commands` from package scripts, Makefiles or CI config, and 
 
 **A required check that did not run is a failure.** Missing tools (gitleaks, semgrep, docker when needed) show `MISSING` and fail the gate. `--allow-missing` is local debug only, not acceptance. Do not report skipped or missing checks as passes.
 
-**Gold Valley defaults** (when unattended or the agent cannot ask): `intake.mode: manual`, `merge-policy.yaml mode: advise`, `pipeline.base_branch: test`, `pipeline.auto_approve_tier0: false`, `pipeline.wip_limit: 2`.
+**Gold Valley defaults** (when the agent cannot ask): `intake.mode: manual`, `merge-policy.yaml mode: advise`, `pipeline.base_branch: test`, `pipeline.auto_approve_tier0: false`, `pipeline.unattended: false`, `pipeline.wip_limit: 2`, `messaging.owner: Mike`. Turn on `pipeline.unattended: true` only when Mike has approved unattended runs for that project (auto-approves specs and auto-merges into `test` when rules PASS; never into `main` or production).
 
 ## 5. Executive summary
 

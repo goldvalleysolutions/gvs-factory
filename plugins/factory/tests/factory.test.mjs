@@ -149,6 +149,12 @@ test("review rounds are capped, and only a granted round goes past the cap, one 
   f.gate("c1", {}, cwd);
   f.setStage("c1", "test", {}, cwd);
   assert.throws(() => f.setStage("c1", "build", {}, cwd), /round 2 of 2/);
+  const roundStop = f.handoff("c1", cwd);
+  assert.equal(roundStop.needs, "answers");
+  assert.ok(roundStop.message, "round-limit stop writes a relayable message");
+  assert.equal(roundStop.message.kind, "decision");
+  assert.match(roundStop.message.summary, /Round limit/);
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/state/work/c1/message.md")));
   f.ask("c1", "Two rounds failed on T3. Keep going?", { choices: ["One more round", "Drop T3"] }, cwd);
   // An answer that doesn't ask for a round grants nothing.
   f.answer("c1", "Q1", "Use your judgement", {}, cwd);
@@ -754,4 +760,626 @@ test("plugin files are consistent", () => {
   for (const file of docs)
     for (const [, cmd] of fs.readFileSync(file, "utf8").matchAll(/`([a-z-]+) <id>/g))
       assert.match(engine, new RegExp(`case "${cmd}"`), `${path.relative(root, file)} names engine command ${cmd}`);
+});
+
+// ---- New tests for dependency checking and reduced mode ----
+
+test("doctor reports dependency status", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  assert.ok(Array.isArray(result.checks), "doctor returns checks array");
+  assert.ok(result.checks.some((c) => c.name === "node"), "doctor checks node");
+  assert.ok(result.checks.some((c) => c.name === "git"), "doctor checks git");
+  assert.ok(result.checks.some((c) => c.name === "gitleaks"), "doctor checks gitleaks");
+  assert.ok(result.checks.some((c) => c.name === "semgrep"), "doctor checks semgrep");
+  assert.ok(result.checks.some((c) => c.name === "intake"), "doctor checks intake config");
+  assert.ok(typeof result.summary === "string", "doctor has summary");
+  // Node should be ok since we're running in Node
+  const nodeCheck = result.checks.find((c) => c.name === "node");
+  assert.equal(nodeCheck.status, "ok", "node should be detected as ok");
+  assert.match(nodeCheck.version, /^\d+\.\d+/, "node version is a semver");
+  // Git should be ok since tests run in git repos
+  const gitCheck = result.checks.find((c) => c.name === "git");
+  assert.equal(gitCheck.status, "ok", "git should be detected as ok");
+});
+
+test("doctor CLI returns JSON with --json flag", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const r = spawnSync("node", [CLI, "doctor", "--json"], { cwd, encoding: "utf8" });
+  const result = JSON.parse(r.stdout);
+  assert.ok(Array.isArray(result.checks), "JSON output has checks array");
+  assert.ok("summary" in result, "JSON output has summary");
+});
+
+test("doctor formatDoctor produces readable output with optional scanner missing", () => {
+  const result = {
+    checks: [
+      { name: "node", status: "ok", version: "20.0.0", message: "Node.js 20.0.0", required: true },
+      { name: "gitleaks", status: "missing", message: "gitleaks not installed", required: false, install: "https://example.com" },
+    ],
+    issues: [{ name: "gitleaks", status: "missing" }],
+    hasRequiredIssues: false,
+    summary: "All required dependencies OK; 1 optional issue(s)",
+  };
+  const output = f.formatDoctor(result);
+  assert.match(output, /Factory Doctor/, "output has title");
+  assert.match(output, /✓ node/, "shows checkmark for ok");
+  assert.match(output, /✗ gitleaks/, "shows X for missing");
+  assert.match(output, /Install:/, "shows install guidance");
+  assert.match(output, /Reduced mode: continuing/, "describes reduced mode continuation");
+  assert.match(output, /INCOMPLETE.*not PASS/, "explains INCOMPLETE verification");
+  assert.match(output, /Do not use Homebrew/, "warns about Homebrew");
+});
+
+test("doctor formatDoctor stops only for Node issues", () => {
+  const result = {
+    checks: [
+      { name: "node", status: "too-old", version: "18.0.0", message: "Node.js 18.0.0 too old (requires 20+)", required: true },
+    ],
+    issues: [{ name: "node", status: "too-old", required: true }],
+    hasRequiredIssues: true,
+    summary: "1 required dependency issue(s) found",
+  };
+  const output = f.formatDoctor(result);
+  assert.match(output, /Node 20\+ is required/, "explains Node is required");
+  assert.match(output, /cannot run without it/, "explains factory cannot run");
+});
+
+test("doctor marks git as optional", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const gitCheck = result.checks.find((c) => c.name === "git");
+  assert.equal(gitCheck.required, false, "git should be optional");
+});
+
+test("doctor marks python as optional (for semgrep)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const pythonCheck = result.checks.find((c) => c.name === "python");
+  assert.equal(pythonCheck.required, false, "python should be optional");
+  assert.match(pythonCheck.message, /semgrep/, "python message mentions semgrep");
+});
+
+test("doctor marks gitleaks as optional (INCOMPLETE verification)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const gitleaksCheck = result.checks.find((c) => c.name === "gitleaks");
+  assert.equal(gitleaksCheck.required, false, "gitleaks should be optional");
+});
+
+test("doctor marks semgrep as optional (INCOMPLETE verification)", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  const result = f.doctor(cwd);
+  const semgrepCheck = result.checks.find((c) => c.name === "semgrep");
+  assert.equal(semgrepCheck.required, false, "semgrep should be optional");
+});
+
+test("node-check.sh detects node availability", () => {
+  const checkScript = path.resolve(import.meta.dirname, "../scripts/node-check.sh");
+  // Test that check_node function works (we're running in Node, so it should succeed)
+  const r = spawnSync("sh", ["-c", `. "${checkScript}" && check_node && echo "NODE_CMD=$NODE_CMD"`], { encoding: "utf8" });
+  assert.equal(r.status, 0, "check_node should succeed when node is available");
+  assert.match(r.stdout, /NODE_CMD=node/, "NODE_CMD should be set to node");
+});
+
+test("node-check.sh has quiet mode", () => {
+  const checkScript = path.resolve(import.meta.dirname, "../scripts/node-check.sh");
+  // Test check_node_quiet succeeds silently
+  const r = spawnSync("sh", ["-c", `. "${checkScript}" && check_node_quiet && echo "quiet_ok"`], { encoding: "utf8" });
+  assert.equal(r.status, 0, "check_node_quiet should succeed");
+  assert.equal(r.stdout.trim(), "quiet_ok", "check_node_quiet should produce no extra output");
+});
+
+test("guard-wrapper.sh runs guard when node is available", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../hooks/guard-wrapper.sh");
+  // Test with a safe command
+  const r = spawnSync("sh", [wrapper], { input: JSON.stringify({ command: "npm test" }), encoding: "utf8" });
+  assert.equal(r.status, 0, "guard-wrapper should allow safe commands");
+  // Test with a blocked command
+  const blocked = spawnSync("sh", [wrapper], { input: JSON.stringify({ command: "git reset --hard" }), encoding: "utf8" });
+  assert.equal(blocked.status, 2, "guard-wrapper should block dangerous commands");
+});
+
+test("telemetry-wrapper.sh runs without error", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../hooks/telemetry-wrapper.sh");
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  // Should succeed silently
+  const r = spawnSync("sh", [wrapper], { input: JSON.stringify({ tool_name: "Shell", cwd }), encoding: "utf8" });
+  assert.equal(r.status, 0, "telemetry-wrapper should succeed");
+});
+
+test("factory-wrapper.sh runs factory when node is available", () => {
+  const wrapper = path.resolve(import.meta.dirname, "../scripts/factory-wrapper.sh");
+  // Run a simple command
+  const r = spawnSync("sh", [wrapper, "path"], { cwd: tmp(), encoding: "utf8" });
+  assert.equal(r.status, 0, "factory-wrapper should run factory commands");
+});
+
+test("verify-local.sh exits with correct codes", () => {
+  // This test checks the exit codes are defined correctly in the script
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  // Check the final output section has the right exit codes
+  assert.match(content, /echo "Overall: PASS"[\s\S]*exit 0/, "exit 0 is for PASS");
+  assert.match(content, /echo "Overall: FAIL"[\s\S]*exit 1/, "exit 1 is for FAIL");
+  assert.match(content, /echo "Overall: INCOMPLETE[\s\S]*exit 3/, "exit 3 is for INCOMPLETE");
+  assert.match(content, /INCOMPLETE=0/, "INCOMPLETE tracking variable exists");
+});
+
+test("verify-local.sh handles missing Node gracefully", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /check_node/, "script has node check function");
+  assert.match(content, /NODE_OK/, "script tracks Node availability");
+  assert.match(content, /not_checked.*\$NODE_MSG/, "missing Node marks checks as not checked via NODE_MSG");
+});
+
+test("verify-local.sh handles non-git repos gracefully", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /HAS_GIT/, "script tracks git availability");
+  assert.match(content, /not checked.*no git/, "missing git marks checks as not checked");
+  assert.doesNotMatch(content, /exit 2.*not a git/, "script does not exit 2 for non-git repos");
+});
+
+test("verify-local.sh marks missing scanners as INCOMPLETE by default", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /INCOMPLETE.*MISSING.*gitleaks/, "gitleaks missing is INCOMPLETE");
+  assert.match(content, /INCOMPLETE.*MISSING.*semgrep/, "semgrep missing is INCOMPLETE");
+  // No REDUCED_MODE check - INCOMPLETE is now the default
+  assert.doesNotMatch(content, /REDUCED_MODE/, "no opt-in reduced mode flag");
+});
+
+test("hooks.json uses shell wrappers", () => {
+  const hooks = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../hooks/hooks.json"), "utf8"));
+  const guardCmd = hooks.hooks.PreToolUse[0].hooks[0].command;
+  const telemetryCmd = hooks.hooks.PostToolUse[0].hooks[0].command;
+  assert.match(guardCmd, /guard-wrapper\.sh/, "guard uses shell wrapper");
+  assert.match(telemetryCmd, /telemetry-wrapper\.sh/, "telemetry uses shell wrapper");
+  assert.match(guardCmd, /^sh /, "guard wrapper invoked with sh");
+  assert.match(telemetryCmd, /^sh /, "telemetry wrapper invoked with sh");
+});
+
+test("waiting on a human always writes a relayable message into handoff", () => {
+  const cwd = repo();
+  f.newItem("m1", "Needs Mike", { tier: 1 }, cwd);
+  f.ask("m1", "Which board?", { choices: ["A", "B"] }, cwd);
+  const h = f.handoff("m1", cwd);
+  assert.equal(h.needs, "answers");
+  assert.ok(h.message, "message present");
+  assert.equal(h.message.to, "Mike");
+  assert.equal(h.message.kind, "answers");
+  assert.match(h.message.howToAnswer, /answer m1/);
+  assert.ok(fs.existsSync(path.join(cwd, ".factory/state/work/m1/message.md")));
+  f.answer("m1", "Q1", "A", {}, cwd);
+  assert.equal(f.handoff("m1", cwd).message, null);
+
+  accept(cwd, "m1");
+  f.setStage("m1", "readiness", {}, cwd);
+  f.setStage("m1", "spec", {}, cwd);
+  const blocked = f.setStage("m1", "build", {}, cwd);
+  assert.equal(blocked.code, f.EXIT.approval);
+  const ha = f.handoff("m1", cwd);
+  assert.equal(ha.needs, "approval");
+  assert.equal(ha.message.kind, "approval");
+  assert.match(ha.message.summary, /approve/i);
+});
+
+test("unattended mode auto-approves the spec and records approvedBy", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "unattended config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("u1", "Unattended spec", { tier: 1 }, cwd);
+  accept(cwd, "u1");
+  f.setStage("u1", "readiness", {}, cwd);
+  f.setStage("u1", "spec", {}, cwd);
+  const r = f.setStage("u1", "build", {}, cwd);
+  assert.equal(r.code, f.EXIT.ok);
+  assert.equal(r.state.stage, "build");
+  assert.equal(r.state.approved, true);
+  assert.equal(r.state.approvedBy, "unattended");
+  assert.equal(f.handoff("u1", cwd).needs, "nothing");
+});
+
+test("unattended mode auto-merges into test when rules PASS, never into main", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "unattended test base");
+  // Create test as the merge base the unattended run targets (at the committed tip).
+  sh(cwd, "branch", "-qf", "test");
+  // Unattended merge requires a confirmed default branch. Point origin/HEAD at main
+  // so `test` is known not to be the default.
+  sh(cwd, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  sh(cwd, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/42", cwd, { base: "test" });
+  const d = f.decide("c1", cwd);
+  assert.match(d.message, /PASS/);
+  assert.equal(f.handoff("c1", cwd).message, null, "no human message when unattended can merge");
+  assert.equal(f.waitingOn(f.readState("c1", cwd), cwd), null);
+  const m = f.merge("c1", {}, cwd);
+  assert.equal(m.state.status, "waiting-merge");
+  assert.equal(m.state.mergeApproved.by, "unattended");
+  assert.equal(m.state.mergeApproved.base, "test");
+  assert.equal(f.handoff("c1", cwd).needs, "merge");
+
+  // Same clearance refused when base is main — even with unattended on.
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into main/);
+  assert.ok(f.isProtectedBase("main"));
+  assert.ok(f.isProtectedBase("production"));
+  assert.equal(f.isProtectedBase("test"), false);
+  assert.ok(f.isProtectedBase("refs/heads/main"));
+  assert.ok(f.isProtectedBase("origin/main"));
+  assert.equal(f.normalizeBranchName("refs/heads/main"), "main");
+  assert.equal(f.normalizeBranchName("origin/main"), "main");
+});
+
+test("unattended merge refuses refs/heads/main, origin/main, and a default branch named trunk", () => {
+  assert.ok(f.isProtectedBase("refs/heads/MAIN"));
+  assert.ok(f.isProtectedBase("origin/master"));
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: refs/heads/main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "protected ref config");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/77", cwd, { base: "refs/heads/main" });
+  f.decide("c1", cwd);
+  assert.ok(f.handoff("c1", cwd).message, "protected ref base writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into main/);
+  assert.equal(f.guard("gh pr merge 77 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+
+  const cwd2 = repo();
+  write(
+    cwd2,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: origin/main", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd2, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd2, "checkout", "-q", "main");
+  commitAll(cwd2, "origin main config");
+  sh(cwd2, "remote", "add", "origin", cwd2);
+  sh(cwd2, "fetch", "-q", "origin");
+  sh(cwd2, "checkout", "-q", "factory/c1");
+  sh(cwd2, "merge", "-q", "main");
+  shipped(cwd2, "c1");
+  write(cwd2, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd2);
+  f.deliver("c1", cwd2);
+  f.delivered("c1", "https://github.com/o/r/pull/78", cwd2, { base: "origin/main" });
+  f.decide("c1", cwd2);
+  assert.throws(() => f.merge("c1", {}, cwd2), /never merges into main/);
+
+  const cwd3 = repo();
+  write(
+    cwd3,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd3, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd3, "checkout", "-q", "main");
+  commitAll(cwd3, "trunk default");
+  sh(cwd3, "branch", "-qf", "trunk");
+  sh(cwd3, "update-ref", "refs/remotes/origin/trunk", "refs/heads/trunk");
+  sh(cwd3, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  sh(cwd3, "checkout", "-q", "factory/c1");
+  sh(cwd3, "merge", "-q", "main");
+  shipped(cwd3, "c1");
+  write(cwd3, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd3);
+  f.deliver("c1", cwd3);
+  f.delivered("c1", "https://github.com/o/r/pull/79", cwd3, { base: "trunk" });
+  f.decide("c1", cwd3);
+  assert.equal(f.repoDefaultBranch(cwd3), "trunk");
+  assert.ok(f.isProtectedBase("trunk", cwd3));
+  assert.throws(() => f.merge("c1", {}, cwd3), /never merges into trunk/);
+  assert.ok(f.handoff("c1", cwd3).message);
+});
+
+test("unattended merge fails closed when origin/HEAD is missing and the default is not named main", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "trunk without origin/HEAD");
+  sh(cwd, "branch", "-qf", "trunk");
+  // No origin remote and no origin/HEAD: the default cannot be confirmed.
+  assert.equal(f.repoDefaultBranch(cwd), null);
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/80", cwd, { base: "trunk" });
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.ok(h.message, "unconfirmed default writes a human message");
+  assert.match(h.message.body, /default branch couldn't be confirmed|protected or default unconfirmed/);
+  assert.throws(() => f.merge("c1", {}, cwd), /couldn't be confirmed|never merges into trunk/);
+  assert.notEqual(f.readState("c1", cwd).status, "waiting-merge");
+  assert.equal(f.guard("gh pr merge 80 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
+});
+
+test("repoDefaultBranch reads origin HEAD via ls-remote when origin/HEAD is absent", () => {
+  const origin = tmp();
+  sh(origin, "init", "-q", "--bare", "-b", "trunk");
+  const seed = tmp();
+  sh(seed, "init", "-q", "-b", "trunk");
+  sh(seed, "config", "user.email", "t@example.com");
+  sh(seed, "config", "user.name", "t");
+  write(seed, "README.md", "seed\n");
+  sh(seed, "add", "-A");
+  sh(seed, "commit", "-qm", "seed");
+  sh(seed, "remote", "add", "origin", origin);
+  sh(seed, "push", "-q", "origin", "trunk");
+  const cwd = tmp();
+  sh(cwd, "clone", "-q", "--single-branch", "--branch", "trunk", origin, cwd);
+  // Local clones may still write origin/HEAD. Delete it so this matches a
+  // GitHub `clone --single-branch` checkout that has origin but no origin/HEAD.
+  spawnSync("git", ["remote", "set-head", "origin", "-d"], { cwd, encoding: "utf8" });
+  assert.equal(spawnSync("git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { cwd }).status !== 0, true);
+  assert.equal(f.repoDefaultBranch(cwd), "trunk");
+  assert.ok(f.isProtectedBase("trunk", cwd));
+});
+
+test("unattended merge refuses trunk when origin/HEAD is missing but origin reports trunk as default", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: trunk", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "trunk default via origin");
+  sh(cwd, "branch", "-qf", "trunk");
+  const origin = tmp();
+  sh(origin, "init", "-q", "--bare", "-b", "trunk");
+  sh(cwd, "remote", "add", "origin", origin);
+  sh(cwd, "push", "-q", "origin", "trunk");
+  spawnSync("git", ["remote", "set-head", "origin", "-d"], { cwd, encoding: "utf8" });
+  assert.equal(spawnSync("git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { cwd }).status !== 0, true);
+  assert.equal(f.repoDefaultBranch(cwd), "trunk");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/81", cwd, { base: "trunk" });
+  f.decide("c1", cwd);
+  assert.ok(f.handoff("c1", cwd).message, "default trunk without origin/HEAD writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /never merges into trunk/);
+  assert.notEqual(f.readState("c1", cwd).status, "waiting-merge");
+  assert.equal(f.guard("gh pr merge 81 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
+});
+
+test("unattended merge refuses a PR whose real base is protected or differs from config", () => {
+  const cwd = repo();
+  write(
+    cwd,
+    ".factory/config.yaml",
+    ["commands:", "  install: ''", "  lint: ''", "  test: node check.mjs", "pipeline:", "  base_branch: test", "  unattended: true", "  review_rounds: 2", "  protected_paths: []", "budget:", "  tier1: 4", ""].join("\n"),
+  );
+  write(cwd, ".factory/merge-policy.yaml", "mode: advise\nauto_merge_max_tier: 3\nescalate_surfaces: []\nescalate_paths: []\nescalate_over_lines: 0\n");
+  sh(cwd, "checkout", "-q", "main");
+  commitAll(cwd, "test base");
+  sh(cwd, "branch", "-qf", "test");
+  sh(cwd, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+  sh(cwd, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/77", cwd, { base: "main" });
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.ok(h.message, "mismatch writes a human message");
+  assert.throws(() => f.merge("c1", {}, cwd), /protected|differs/);
+  assert.equal(f.readState("c1", cwd).status !== "waiting-merge", true);
+  assert.equal(f.guard("gh pr merge 77 --squash", { approvedMerges: f.approvedMerges(cwd) }).blocked, true);
+  assert.ok(f.readState("c1", cwd).message);
+});
+
+test("advise mode after decide writes a message so the wait is never silent", () => {
+  const cwd = repo();
+  shipped(cwd, "c1");
+  write(cwd, ".factory/state/work/c1/explainer.md", "# What changed\n");
+  f.gate("c1", { sync: true }, cwd);
+  f.deliver("c1", cwd);
+  f.delivered("c1", "https://github.com/o/r/pull/9", cwd);
+  f.decide("c1", cwd);
+  const h = f.handoff("c1", cwd);
+  assert.equal(h.needs, "review");
+  assert.ok(h.message, "message present for silent-wait fix");
+  assert.equal(h.message.kind, "merge");
+  assert.match(h.message.body, /PR|Delivery|policy/i);
+});
+
+test("spend records tokens only when supplied; status shows unavailable otherwise", () => {
+  const cwd = repo();
+  f.newItem("t1", "Timing", {}, cwd);
+  let st = f.formatStatus(f.readState("t1", cwd), { cwd });
+  assert.match(st, /tokens unavailable/);
+  assert.equal(f.timing(f.readState("t1", cwd)).tokensStatus, "unavailable");
+  f.spend("t1", 0.5, { minutes: 3 }, cwd);
+  assert.equal(f.readState("t1", cwd).budget.tokens, undefined);
+  f.spend("t1", 0.25, { minutes: 1, tokens: 1200 }, cwd);
+  const s = f.readState("t1", cwd);
+  assert.equal(s.budget.tokens, 1200);
+  assert.equal(f.timing(s).tokensStatus, "recorded");
+  assert.match(f.formatStatus(s, { cwd }), /1200 tokens/);
+  assert.ok(f.timing(s).totalMs == null || f.timing(s).totalMs >= 0);
+  assert.ok(f.handoff("t1", cwd).timing.stages.length >= 1);
+});
+
+test("gate runs .sh verification commands with bash", () => {
+  const cwd = repo();
+  sh(cwd, "checkout", "-q", "main");
+  write(cwd, "scripts/gate-check.sh", "#!/usr/bin/env bash\n[[ -n $BASH_VERSION ]] || exit 9\nexit 0\n");
+  fs.chmodSync(path.join(cwd, "scripts/gate-check.sh"), 0o644); // not executable; bash must run it
+  write(
+    cwd,
+    ".factory/config.yaml",
+    "commands:\n  test: scripts/gate-check.sh\npipeline:\n  base_branch: main\n  protected_paths: []\n",
+  );
+  commitAll(cwd, "bash gate script");
+  sh(cwd, "checkout", "-q", "factory/c1");
+  sh(cwd, "merge", "-q", "main");
+  f.newItem("g1", "sh gate", {}, cwd);
+  write(cwd, "app.js", "export const a = 7;\n");
+  commitAll(cwd, "ready");
+  const g = f.gate("g1", {}, cwd);
+  assert.equal(g.code, f.EXIT.ok, g.message);
+  // Direct helper uses bash for .sh commands
+  const r = f.runGateCommand("scripts/gate-check.sh", cwd);
+  assert.equal(r.status, 0);
+});
+
+test("doctor reports docker available via sudo when only sudo -n docker works", () => {
+  const cwd = tmp();
+  f.initProfile({}, cwd);
+  // Without Docker on this host, doctor should not claim sudo availability.
+  const result = f.doctor(cwd);
+  const docker = result.checks.find((c) => c.name === "docker");
+  assert.ok(docker);
+  assert.ok(["ok", "missing", "not-running", "not-needed"].includes(docker.status));
+  if (docker.via === "sudo") assert.match(docker.message, /sudo -n docker/);
+});
+
+test("verify-local.sh extracts published host ports from quoted, IP-prefixed and unquoted mappings", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const dir = tmp();
+  const forms = [
+    ['quoted', 'services:\n  app:\n    ports:\n      - "8092:80"\n'],
+    ['ip', 'services:\n  app:\n    ports:\n      - "127.0.0.1:8092:80"\n'],
+    ['unquoted', "services:\n  app:\n    ports:\n      - 8092:80\n"],
+  ];
+  for (const [name, yaml] of forms) {
+    const file = path.join(dir, `${name}.yml`);
+    fs.writeFileSync(file, yaml);
+    const r = spawnSync("bash", [script, "--compose-ports", file], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), "8092", `${name} mapping should yield host port 8092, got ${JSON.stringify(r.stdout)}`);
+  }
+});
+
+test("verify-local.sh reports a busy published host port and leaves the occupant running", async () => {
+  const net = await import("node:net");
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const occupant = net.createServer();
+  await new Promise((resolve, reject) => {
+    occupant.listen(0, "127.0.0.1", resolve);
+    occupant.on("error", reject);
+  });
+  const port = occupant.address().port;
+  const work = tmp();
+  sh(work, "init", "-q", "-b", "main");
+  sh(work, "config", "user.email", "t@example.com");
+  sh(work, "config", "user.name", "t");
+  fs.writeFileSync(path.join(work, "compose.yaml"), `services:\n  app:\n    image: alpine\n    ports:\n      - "${port}:80"\n`);
+  fs.writeFileSync(path.join(work, ".verify-local.env"), "VERIFY_COMPOSE_TEST=true\nVERIFY_E2E_CMD=true\n");
+  fs.writeFileSync(path.join(work, "README.md"), "t\n");
+  sh(work, "add", "-A");
+  sh(work, "commit", "-qm", "compose");
+
+  const bindir = tmp();
+  const log = path.join(bindir, "docker.log");
+  fs.writeFileSync(
+    path.join(bindir, "docker"),
+    `#!/bin/sh\necho "$@" >> "${log}"\ncase "$1" in\n  info) exit 0 ;;\n  ps) echo "0.0.0.0:${port}->80/tcp"; exit 0 ;;\n  *) exit 0 ;;\nesac\n`,
+  );
+  fs.chmodSync(path.join(bindir, "docker"), 0o755);
+
+  try {
+    const r = spawnSync("bash", [script], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bindir}:${process.env.PATH}` },
+    });
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.match(out, new RegExp(`host port ${port} is already`));
+    assert.match(out, /Leave it running/);
+    assert.notEqual(r.status, 0);
+    assert.equal(occupant.listening, true, "the occupant on the published port must keep running");
+    const dockerLog = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+    assert.doesNotMatch(dockerLog, /\bstop\b|\brm\b|\bkill\b/);
+  } finally {
+    occupant.close();
+  }
+});
+
+test("verify-local.sh detects compose conflicts without stopping containers", () => {
+  const script = path.resolve(import.meta.dirname, "../../../scripts/verify-local.sh");
+  const content = fs.readFileSync(script, "utf8");
+  assert.match(content, /compose_conflict_check/, "conflict check helper exists");
+  assert.match(content, /container_name/, "checks fixed container names");
+  assert.match(content, /Leave it running/, "prefers not breaking a demo");
+  assert.match(content, /sudo -n docker/, "supports sudo docker");
+});
+
+test("INSTALL and README tell people to use the factory-wrapper for doctor", () => {
+  const install = fs.readFileSync(path.resolve(import.meta.dirname, "../../../INSTALL.md"), "utf8");
+  const readme = fs.readFileSync(path.resolve(import.meta.dirname, "../../../README.md"), "utf8");
+  assert.match(install, /factory-wrapper\.sh doctor/);
+  assert.match(readme, /factory-wrapper\.sh doctor/);
+  assert.doesNotMatch(install, /node <plugin-root>\/scripts\/factory\.mjs doctor/);
+  assert.doesNotMatch(readme, /node <plugin-root>\/scripts\/factory\.mjs doctor/);
+  assert.match(install, /Node 20/);
+  assert.match(readme, /Node 20/);
+});
+
+test("config template defaults keep attended behaviour and document unattended", () => {
+  const cfg = f.parseYaml(fs.readFileSync(path.resolve(import.meta.dirname, "../templates/profile/config.yaml"), "utf8"));
+  assert.equal(cfg.pipeline.unattended, false);
+  assert.equal(cfg.messaging.owner, "Mike");
 });

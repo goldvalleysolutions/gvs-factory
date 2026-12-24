@@ -16,7 +16,9 @@ Find out where the user is, then show the overview below in about 25 lines. Don'
 **gvs-factory** takes a request to a reviewed pull request. You approve the spec once and answer the merge question; everything in between runs on its own.
 
 **1. Install (once per machine).** It's installed already if you're reading this. For another machine:
-`claude plugin marketplace add goldvalleysolutions/gvs-factory`, then `claude plugin install factory@gvs-factory`, then restart Claude Code.
+- **Claude Code:** `claude plugin marketplace add goldvalleysolutions/gvs-factory`, then `claude plugin install factory@gvs-factory`, then restart Claude Code.
+- **Grok Build:** `grok plugin install <repo-path>/plugins/factory --trust` (local) or `grok plugin install github.com/goldvalleysolutions/gvs-factory#plugins/factory --trust` (remote). Point at `plugins/factory`, not the repo root.
+- **Clone install (Grok Build Terminal UI, GrokBot):** see `INSTALL.md` for the full setup.
 
 **2. Set up a project (once per project).** Run `/factory-initialize` in the project. It asks how work arrives (typed requests or a ticket board) and how merging works, learns the code, and writes the project's rules to `.factory/`. Then commit `.factory/` and push it to the main branch: the factory reads its checks from there.
 
